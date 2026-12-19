@@ -1,0 +1,29 @@
+--- a/src/nouveau/winsys/nouveau_device.c
++++ b/src/nouveau/winsys/nouveau_device.c
+@@ -586,16 +586,21 @@
+        !nouveau_ws_param(fd, NOUVEAU_GETPARAM_VRAM_BAR_SIZE, &value))
+       device->info.bar_size_B = value;
+ 
+-   if (nouveau_ws_param(fd, NOUVEAU_GETPARAM_GRAPH_UNITS, &value))
++   struct nouveau_ws_context *tmp_ctx;
++   if (nouveau_ws_context_create(device, NOUVEAU_WS_ALL_3D_ENGINES, &tmp_ctx))
++      goto out_err;
++
++   /* On Fermi, PGRAPH may not be initialized until the first GR context is
++    * created, causing NOUVEAU_GETPARAM_GRAPH_UNITS to return 0 beforehand.
++    */
++   if (nouveau_ws_param(fd, NOUVEAU_GETPARAM_GRAPH_UNITS, &value)) {
++      nouveau_ws_context_destroy(tmp_ctx);
+       goto out_err;
++   }
+ 
+    device->info.gpc_count = (value >> 0) & 0x000000ff;
+    device->info.tpc_count = (value >> 8) & 0x0000ffff;
+ 
+-   struct nouveau_ws_context *tmp_ctx;
+-   if (nouveau_ws_context_create(device, NOUVEAU_WS_ALL_3D_ENGINES, &tmp_ctx))
+-      goto out_err;
+-
+    device->info.sm = sm_for_chipset(device->info.chipset);
+    device->info.cls_copy = tmp_ctx->copy.cls;
+    device->info.cls_eng2d = tmp_ctx->eng2d.cls;
