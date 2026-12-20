@@ -1,0 +1,20 @@
+--- a/src/nouveau/compiler/nak_nir_algebraic.py
++++ b/src/nouveau/compiler/nak_nir_algebraic.py
+@@ -55,6 +55,17 @@
+         ('lea_nv', a, b, s), 'nak->sm >= 70'),
+     (('iadd', 'a@64', ('ishl', 'b@64', '#s@32')),
+         ('lea_nv', a, b, s), 'nak->sm >= 70'),
++
++    # Hoist bcsel out of fract(x) and common-factor fmul (bit-exact in IEEE 754).
++    # Avoids evaluating both arms when a branch is lowered to select.
++    (('bcsel', a,
++      ('fadd(is_used_once)', b, ('fneg(is_used_once)', ('ffloor(is_used_once)', b))),
++      ('fadd(is_used_once)', c, ('fneg(is_used_once)', ('ffloor(is_used_once)', c)))),
++     ('fadd', ('bcsel', a, b, c), ('fneg', ('ffloor', ('bcsel', a, b, c))))),
++    (('bcsel', a,
++      ('fmul(is_used_once)', b, c),
++      ('fmul(is_used_once)', b, s)),
++     ('fmul', b, ('bcsel', a, c, s))),
+ ]
+ 
+ for f2f16 in ['f2f16', 'f2f16_rtz', 'f2f16_rtne']:

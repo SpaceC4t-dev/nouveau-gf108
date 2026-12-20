@@ -4,7 +4,7 @@
 - **Hardware:** NVIDIA Fermi **GF108** (`GeForce GT 730`, `10de:0f02`) on remote host `ssh gf108` (`user@192.168.1.104`, passwordless key auth via `~/.ssh/config`).
 - **DRM nodes:** `/dev/dri/renderD129` = GF108 (`10de:0f02`, `nouveau`); `/dev/dri/renderD128` = Intel Haswell (`8086:0412`, `i915`).
 - **Remote paths:**
-  - `~/playground/nvk-fermi-build/mesa-26.3.2/` — **patched through `0042`** (`build/`, `install/`, `nouveau_icd_abs.json`). Local `work/nvk/mesa-26.3.2/` (if present) is unpatched vanilla Mesa `26.3.2` — always diff against remote.
+  - `~/playground/nvk-fermi-build/mesa-26.3.2/` — **patched through `0045`** (`build/`, `install/`, `nouveau_icd_abs.json`). Local `work/nvk/mesa-26.3.2/` (if present) is unpatched vanilla Mesa `26.3.2` — always diff against remote.
   - `~/playground/mesa-aliveos-build/install/` — Gallium `nvc0` (`NOUVEAU_BATCH_DRAWS=1`) + `zink`.
   - `~/playground/vulkan-nouveau-aliveos/testing/` — `vk_smoke`, `bench_compute_dispatch`.
   - `~/playground/nouveau-gf108/` — remote copy is **behind**: `HEAD` = `45c91dd`, `TODO.md` untracked there, `patches/0025`–`0027` untracked. Code through `2a80dce` is present; the docs-only `c12b307` and current `TODO.md` are not synced.
@@ -54,7 +54,7 @@ Optional upstream one-liner if ever wanted: return `VK_SUCCESS` with `*pProperty
 `VK_ERROR_OUT_OF_HOST_MEMORY` when the fd is not DRM master, so `vulkaninfo` degrades instead of aborting. Not
 GF108-specific, so it belongs upstream, not in `patches/`.
 
-### 2. Investigate Real-World `glmark2-es2-drm` Perf Gaps & Desktop GL Crash (DONE: `1195` → `1598`, `97.1%` of `nvc0`)
+### 2. Investigate Real-World `glmark2-es2-drm` Perf Gaps & Desktop GL Crash (DONE: `1195` → `1609`, `97.8%` of `nvc0`)
 - **Corrected earlier `SYNCOBJ_TIMELINE_WAIT` hypothesis:** gdb backtrace shows `glmark2-es2-drm --off-screen` itself calls `eglClientWaitSync(..., EGL_FOREVER_KHR)` at the end of every frame (`dri2_client_wait_sync` → `fence_finish` → `zink_fence_finish` → `zink_screen_timeline_wait`). It is **not** a mid-frame Zink stall.
 - **Root cause #1 — Fermi compression disabled in NVK (`0039`):**
   - A/B on `nvc0` (`NVC0_NO_COMPRESSION=1` vs default, P-state `0f`):
@@ -73,10 +73,12 @@ GF108-specific, so it belongs upstream, not in `patches/`.
   - **Note on `EXT_shader_object`:** `0042` requires `state->rp != NULL`, which Zink bypasses when `VK_EXT_shader_object` is used (set `ZINK_DEBUG=noshobj` — `200k` draws even peaked at `314.00 ms` / `636.9k/s`). Hiding `EXT_shader_object` in NVK (`0043`, rejected) breaks `vk_smoke.c:3833` which unconditionally requests it; prefer a Zink-side toggle or updating `vk_smoke.c` to check extension support first.
 - **Verified full 33-scene `glmark2-es2-drm --off-screen` (`1024×768` @ `0f`, `duration=2`):**
   - `0039` + `dkms 0051` (default): **`1562`** (`+30.7%` vs `1195`, `94.9%` of `nvc0` `1646`, `0` faults). Post-suite leak check stayed full compressed speed on both drivers.
-  - **`0039`–`0042` + `dkms 0051` + `ZINK_DEBUG=noshobj`: `1598`** (`+33.7%` vs `1195`, **`97.1%`** of `nvc0` `1646`, `0` faults).
-    - Beats `nvc0` on `[build]` (`2646/2973` vs `2315/2804`), `[shading]` (`1989–2072` vs `1931–1961`), `[bump] high-poly` (`1486` vs `1285`), `[pulsar]` (`1878` vs `1876`), `[buffer]` (`1206/1209/1373` vs `1077/1106/1256`), **`[jellyfish]` (`730` vs `662`)**, and **`[shadow]` (`1296` vs `1295`)**.
-    - `[loop] uniform=true`: `813` → `906` → **`1598`** (`+96.6%`, `87.2%` of `nvc0` `1833`); `[texture] mipmap`: `2146` (`98.0%`); `[terrain]`: `79` (`92.9%`); `[ideas]`: `1741` (`95.4%`).
-    - Remaining minor gaps vs `nvc0`: `[effect2d]` (`785/339` vs `1052/533`), `[desktop] blur` (`258` vs `347`), `[conditionals] 5/0` (`1714` vs `2078`), `[function] medium` (`1692` vs `1964`).
+  - **`0039`–`0045` + `dkms 0051` + `ZINK_DEBUG=noshobj`: `1609`** (`+34.6%` vs `1195`, **`97.8%`** of `nvc0` `1646`, `0` faults).
+    - **`0043`** (`32,768` SM20 reg file in `max_warps_per_sm` / `next_occupancy_cliff`): drops `15_RGB` `40` → `24` GPRs (`3.424` → `2.399 ms`, `-29.9%`), lifts `[desktop] blur` `258` → **`299`**, score `1600`.
+    - **`0044`** (hoist `bcsel` out of `ffract` and common-factor `fmul` in `nak_nir_algebraic.py`): `cond_5` `48` → `38` instrs (`0.415` → `0.308 ms`, beats `nvc0` `0.362 ms`), lifts `[conditionals] 5/0` `1716` → **`1933`**, score `1605`.
+    - **`0045`** (`SideEffect::Tex`, SM20 tex `estimate_variable_latency = 128`, skip dead `nop` after tex ops on SM20 while keeping `nop` after `Op::Exit`/`MemBar`, emit `.t` `0x1` on independent adjacent tex ops): lifts `[effect2d]` `786 / 339` → **`1004 / 422`** (`+27.7% / +24.5%`), `[desktop] blur` **`301`**, `200k` draws peaked **`313.95 ms` (`637.0k draws/s`)**, quads **`26.28 ms`**, score **`1609`** (`0` faults).
+    - Note: skipping `nop` after `Op::Exit` on SM20 regressed `[loop] uniform=true` `1599` → `1457` (though `[texture]` hit `2080/2051` and `[desktop] shadow` `539` in that run, score `1615`) — left out of `0045` pending targeted investigation.
+    - Remaining minor gaps vs `nvc0`: `[effect2d] 5×5` (`422` vs `533`), `[desktop] blur` (`301` vs `347`), `[desktop] shadow` (`467` vs `567`), `[ideas]` (`1580` vs `1825`), `[function] medium` (`1689` vs `1964`), `[loop] uniform=true` (`1598` vs `1833`).
   - Headless DRM note: pass `--winsys-options drm-device=/dev/dri/cardX` (device minor may change after `modprobe` reload) and wait `sleep 1.5` after `echo on > status` + `nouveau-ctrl set 0f` to avoid `glmark2-2023.01` dereferencing a NULL `drmModeGetCrtc()` at `0x87185`.
 - **Previous baseline (`0038`, uncompressed, for reference):** Full `glmark2-es2-drm --off-screen` (`1024×768` @ `0f`, `duration=2`) passed **33/33 scenes** (`1195` vs `nvc0` batched `1646` = `72.6%`). See `README.md` for full table & headless DRM methodology.
 - **Top real-world gaps — attributed (`--data-path /usr/share/glmark2`, warm-up `-b clear` first, P-state `0f`, `--results fps:cpu`):** all GPU-side; CPU per-frame time is `0.09–0.32 ms` and `CpuBusy` `3–13%` on both drivers, so Zink/NVK descriptor + state upload is **not** the cause.

@@ -1,0 +1,22 @@
+--- a/src/nouveau/compiler/nak/ir.rs
++++ b/src/nouveau/compiler/nak/ir.rs
+@@ -9972,7 +9972,7 @@
+ 
+ pub fn max_warps_per_sm(sm: &ShaderModelInfo, gprs: u32) -> u32 {
+     // TODO: Take local_size and shared mem limit into account for compute
+-    let total_regs: u32 = 65536;
++    let total_regs: u32 = if sm.sm() < 30 { 32768 } else { 65536 };
+     // GPRs are allocated in multiples of 8
+     let gprs = max(gprs, 1);
+     let gprs = gprs.next_multiple_of(8);
+--- a/src/nouveau/compiler/nak/opt_instr_sched_prepass.rs
++++ b/src/nouveau/compiler/nak/opt_instr_sched_prepass.rs
+@@ -27,7 +27,7 @@
+ /// many GPRs you can use without costing occupancy, assuming you always need at
+ /// least `x` GPRs.
+ fn next_occupancy_cliff(sm: &ShaderModelInfo, x: u32) -> u32 {
+-    let total_regs: u32 = 65536;
++    let total_regs: u32 = if sm.sm() < 30 { 32768 } else { 65536 };
+     let threads = max_warps_per_sm(sm, x) * 32;
+ 
+     // This function doesn't actually model the maximum number of registers

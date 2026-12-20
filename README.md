@@ -49,6 +49,12 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
    Disables `shaderInt16` pre-Volta so Zink stops emitting `int16` mediump loop counters that NAK widens to 32-bit and truncates back with `prmt [0x9910]` (`delay=9`) per iteration. `bench_loop2` `mediump` improved from `0.751 / 4.821 ms` → `0.651 / 4.006 ms` (`90.4` → **`74.6 µs/iter`**, vs `nvc0` `72.7 µs/iter`), `0` faults.
 20. **`0042-nouveau-nvk-strip-unused-fs-color-outputs.patch`**
    Repurposes `nak_fs_key::pad` as `color_output_mask` (`0` = keep all 8, `sizeof == 4` unchanged) and strips unused non-dual-source `FRAG_RESULT_DATA0..7` stores when `state->rp` attachments are valid (`loop.frag`: `49` → `21` instrs, `40` → `24` GPRs, `omap.target` `0xffffffff` → `0x0000000f`). With `ZINK_DEBUG=noshobj` (so Zink supplies `state->rp`), `es2_fragcolor` matches `nvc0` (`0.524 / 3.782 ms` vs `0.519 / 3.777 ms`, **`99.9%`**), `200k` draws peaked at `314.00 ms` (`636.9k/s`), and `glmark2-es2-drm` hit **`1598`** (`97.1%` of `nvc0`), `0` faults.
+21. **`0043-nouveau-nak-sm20-32k-reg-file.patch`**
+   Fixes `max_warps_per_sm()` (`ir.rs`) and `next_occupancy_cliff()` (`opt_instr_sched_prepass.rs`) to use SM20's real `32,768`-GPR register file (`sm.sm() < 30`) instead of Kepler+'s hardcoded `65,536`. Previously NAK thought `40` GPRs still gave `48` warps/SM on Fermi when it actually dropped occupancy from `40` → `24` warps/SM (`-40%`). Drops `15_RGB` from `40` → `24` GPRs (`3.424` → **`2.399 ms`**, `-29.9%`), lifts `[desktop] blur` `258` → **`299 FPS`** (`+15.9%`), `200k` draws peaked `635.4k/s`, and `glmark2-es2-drm` hit **`1600`**, `0` faults.
+22. **`0044-nouveau-nak-hoist-bcsel-fract-fmul.patch`**
+   Adds two bit-exact IEEE 754 rules to `nak_nir_algebraic.py` (`is_used_once`-guarded) hoisting `bcsel` out of `x - floor(x)` (`ffract`) and common-factor `fmul`, avoiding evaluating both arms when a branch lowers to select. `cond_5`: `48` → `38` instrs (`451` → `351` static cycles), **`0.415` → `0.308 ms`** (`-25.8%`, beating `nvc0` `0.362 ms`), `[conditionals] 5/0` `1716` → **`1933 FPS`** (`+12.6%`), and `glmark2-es2-drm` hit **`1605`**, `0` faults.
+23. **`0045-nouveau-nak-sm20-tex-pipelining.patch`**
+   Splits read-only texture ops into `SideEffect::Tex` (reorderable with other `Tex` ops, strictly ordered wrt `SideEffect::Memory` writes/atomics/barriers), raises SM20 texture `estimate_variable_latency` from `32` → `128`, skips inserting Kepler's dead `nop (delay=2)` after texture ops on SM20 (keeping it after `Op::Exit` / `Op::MemBar` — removing `Exit`'s `nop` regressed `[loop] uniform=true` `1599` → `1457`), and encodes `.t` mode (`0x1`) instead of `.p` (`0x2`) in `sm20.rs` when the next instruction is an independent texture op. `[effect2d]` jumped `786 / 339` → **`1004 / 422 FPS`** (`+27.7% / +24.5%`), `[desktop] blur` `301 FPS`, `200k` draws peaked **`313.95 ms` (`637.0k draws/s`)**, quads **`26.28 ms`**, and `glmark2-es2-drm` hit **`1609`** (`97.8%` of `nvc0` `1646`), `0` faults.
 
 ## Measured Performance (`GeForce GT 730` GF108 @ `0f`: `699 / 1399 / 535 MHz`)
 
@@ -85,28 +91,28 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
 
 ### Real-World Validation: `glmark2-es2-drm` (`1024×768` @ `0f`, `duration=2`)
 
-All **33/33 scenes passed** on `Zink+NVK` with **`0` new `dmesg` faults**. After enabling Fermi compression (`0039` + `nouveau-dkms` `0051`) and fixing uniform loop CR ops, `int16` counter `prmt`, and unused ES2 MRT broadcasts (`0040`–`0042` + `ZINK_DEBUG=noshobj`), the overall score climbed from **`1195` (`72.6%`) → `1562` (`94.9%`) → `1598` (`97.1%`)** vs `nvc0` batched (`NOUVEAU_BATCH_DRAWS=1`) **`1646`**:
+All **33/33 scenes passed** on `Zink+NVK` with **`0` new `dmesg` faults**. After enabling Fermi compression (`0039` + `nouveau-dkms` `0051`), loop/MRT fixes (`0040`–`0042` + `ZINK_DEBUG=noshobj`), and SM20 reg-file/branch-hoist/TEX-pipelining fixes (`0043`–`0045`), the overall score climbed from **`1195` (`72.6%`) → `1562` (`94.9%`) → `1598` (`97.1%`) → `1609` (`97.8%`)** vs `nvc0` batched (`NOUVEAU_BATCH_DRAWS=1`) **`1646`**:
 
-| Scene | `Zink+NVK` `0038` | `Zink+NVK` `0039` + `dkms 0051` | `Zink+NVK` `0039`–`0042` + `noshobj` | `nvc0` batched | % of `nvc0` |
+| Scene | `Zink+NVK` `0038` | `Zink+NVK` `0039`–`0042` + `noshobj` | `Zink+NVK` `0039`–`0045` + `noshobj` | `nvc0` batched | % of `nvc0` |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| `[build]` use-vbo=false / true | `1964 / 2099` | `2660 / 2974` | **`2646 / 2973`** | `2315 / 2804` | **114% / 106%** |
-| `[texture]` nearest / linear / mipmap | `1383 / 1371 / 1410` | `1909 / 1878 / 1947` | **`1907 / 1883 / 2146`** | `2114 / 2079 / 2189` | `90% / 91% / 98%` |
-| `[shading]` gouraud / blinn / phong / cel | `1619 / 1610 / 1585 / 1591` | `2068 / 2058 / 1983 / 2012` | **`2072 / 2063 / 1989 / 2018`** | `1961 / 1961 / 1951 / 1931` | **102–106%** |
-| `[bump]` high-poly / normals / height | `1265 / 1791 / 1544` | `1485 / 2424 / 1992` | **`1486 / 2428 / 1993`** | `1285 / 2768 / 2369` | **116%** / `88% / 84%` |
-| `[effect2d]` 3×3 / 5×5 kernel | `668 / 316` | `786 / 338` | `785 / 339` | `1052 / 533` | `75% / 64%` |
-| `[pulsar]` default | `1221` | `1879` | **`1878`** | `1876` | **100.1%** |
-| `[desktop]` blur / shadow | `240 / 469` | `238 / 467` | `258 / 467` | `347 / 567` | `74% / 82%` |
-| `[buffer]` map / subdata (non-interleaved) | `1156 / 1159` | `1237 / 1203` | **`1206 / 1209`** | `1077 / 1106` | **112% / 109%** |
-| `[buffer]` map (interleaved) | `1149` | `1371` | **`1373`** | `1256` | **109%** |
-| `[ideas]` | `1397` | `1654` | **`1741`** | `1825` | `95.4%` |
-| `[jellyfish]` | `597` | `644` | **`730`** | `662` | **110.3%** |
-| `[terrain]` | `67` | `68` | **`79`** | `85` | `92.9%` |
-| `[shadow]` | `627` | `1202` | **`1296`** | `1295` | **100.1%** |
+| `[build]` use-vbo=false / true | `1964 / 2099` | `2646 / 2973` | **`2634 / 2971`** | `2315 / 2804` | **114% / 106%** |
+| `[texture]` nearest / linear / mipmap | `1383 / 1371 / 1410` | `1907 / 1883 / 2146` | **`1907 / 1880 / 2146`** | `2114 / 2079 / 2189` | `90% / 90% / 98%` |
+| `[shading]` gouraud / blinn / phong / cel | `1619 / 1610 / 1585 / 1591` | `2072 / 2063 / 1989 / 2018` | **`2071 / 2063 / 1986 / 2017`** | `1961 / 1961 / 1951 / 1931` | **102–106%** |
+| `[bump]` high-poly / normals / height | `1265 / 1791 / 1544` | `1486 / 2428 / 1993` | **`1485 / 2439 / 1991`** | `1285 / 2768 / 2369` | **116%** / `88% / 84%` |
+| `[effect2d]` 3×3 / 5×5 kernel | `668 / 316` | `785 / 339` | **`1004 / 422`** | `1052 / 533` | **`95.4%` / `79.2%`** |
+| `[pulsar]` default | `1221` | `1878` | `1866` | `1876` | **99.5%** |
+| `[desktop]` blur / shadow | `240 / 469` | `258 / 467` | **`301 / 467`** | `347 / 567` | **`86.7%`** / `82%` |
+| `[buffer]` map / subdata (non-interleaved) | `1156 / 1159` | `1206 / 1209` | **`1231 / 1193`** | `1077 / 1106` | **114% / 108%** |
+| `[buffer]` map (interleaved) | `1149` | `1373` | **`1373`** | `1256` | **109%** |
+| `[ideas]` | `1397` | `1741` | `1580` | `1825` | `86.6%` |
+| `[jellyfish]` | `597` | `730` | **`733`** | `662` | **110.7%** |
+| `[terrain]` | `67` | `79` | **`81`** | `85` | **`95.3%`** |
+| `[shadow]` | `627` | `1296` | **`1295`** | `1295` | **100.0%** |
 | `[refract]` | `112` | `122` | `122` | `134` | `91.0%` |
-| `[conditionals]` (0/0, 5/0, 0/5) | `1491 / 1414 / 1492` | `2197 / 1714 / 2192` | **`2194 / 1714 / 2192`** | `2200 / 2078 / 2200` | **99.7%** / `82%` / **99.6%** |
-| `[function]` low / medium | `1492 / 1398` | `2103 / 1692` | `2104 / 1692` | `2179 / 1964` | `96.6% / 86.2%` |
-| `[loop]` false / uniform=false / **uniform=true** | `1492 / 1493 /` **`813`** | `2099 / 2094 /` **`906`** | `2099 / 2100 /` **`1598`** | `2185 / 2186 /` **`1833`** | `96% / 96% /` **`87.2%`** |
-| **Overall Score** | **`1195`** | **`1562`** | **`1598`** | **`1646`** | **`97.1%`** |
+| `[conditionals]` (0/0, 5/0, 0/5) | `1491 / 1414 / 1492` | `2194 / 1714 / 2192` | **`2192 / 1930 / 2193`** | `2200 / 2078 / 2200` | **99.6% / `92.9%` / 99.7%** |
+| `[function]` low / medium | `1492 / 1398` | `2104 / 1692` | `2104 / 1689` | `2179 / 1964` | `96.6% / 86.0%` |
+| `[loop]` false / uniform=false / **uniform=true** | `1492 / 1493 /` **`813`** | `2099 / 2100 /` **`1598`** | `2098 / 2099 /` **`1598`** | `2185 / 2186 /` **`1833`** | `96% / 96% /` **`87.2%`** |
+| **Overall Score** | **`1195`** | **`1598`** | **`1609`** | **`1646`** | **`97.8%`** |
 
 ### Real-World Bugs Found & Resolved
 1. **`glmark2-drm` (Desktop GL) crash was a Mesa version mismatch** (system Mesa `26.2.8` Zink talking to built `26.3.2` NVK); with matched build-tree libs it passes **33/33** scenes (score matched ES2).
@@ -148,7 +154,7 @@ All **33/33 scenes passed** on `Zink+NVK` with **`0` new `dmesg` faults**. After
 
 ## Layout
 
-- `patches/` — GF108 NVK/NAK/winsys patches (`0023`–`0042`) and `scripts/` benchmark/regression tooling (`gf108-try.sh`, `gf108_regress.c`, `nv-mthd.py`, `watch-agent.sh`, `bench-perf.sh`)
+- `patches/` — GF108 NVK/NAK/winsys patches (`0023`–`0045`) and `scripts/` benchmark/regression tooling (`gf108-try.sh`, `gf108_regress.c`, `nv-mthd.py`, `watch-agent.sh`, `bench-perf.sh`)
 - `configs/modprobe.d/` — openSUSE overrides enabling `nouveau` + `NvFermiMemReclock=true` while keeping `nvidia` blacklisted
 - `scripts/install-kernel.sh` — installs `nouveau-dkms`, `nouveau-utils`, `modprobe.d` configs, and enables `nouveau-dynclockd.service`
 - `scripts/build-nvk.sh` — builds isolated `libvulkan_nouveau.so` (`install/nvk/nouveau_icd_abs.json`)

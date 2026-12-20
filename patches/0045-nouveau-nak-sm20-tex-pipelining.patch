@@ -1,0 +1,182 @@
+--- a/src/nouveau/compiler/nak/opt_instr_sched_common.rs
++++ b/src/nouveau/compiler/nak/opt_instr_sched_common.rs
+@@ -69,6 +69,9 @@
+     /// No side effect (ALU-like)
+     None,
+ 
++    /// Read-only texture op (may reorder with other Tex ops, not Memory)
++    Tex,
++
+     /// Instruction reads or writes memory
+     ///
+     /// This will be serialized with respect to other
+@@ -160,7 +163,7 @@
+         | Op::Tld4(_)
+         | Op::Tmml(_)
+         | Op::Txd(_)
+-        | Op::Txq(_) => SideEffect::Memory,
++        | Op::Txq(_) => SideEffect::Tex,
+ 
+         // Surface ops
+         Op::SuLd(_)
+@@ -291,7 +294,13 @@
+         | Op::Tld4(_)
+         | Op::Tmml(_)
+         | Op::Txd(_)
+-        | Op::Txq(_) => 32,
++        | Op::Txq(_) => {
++            if sm.sm() < 30 {
++                128
++            } else {
++                32
++            }
++        }
+ 
+         // Surface ops
+         Op::SuLd(_)
+--- a/src/nouveau/compiler/nak/opt_instr_sched_prepass.rs
++++ b/src/nouveau/compiler/nak/opt_instr_sched_prepass.rs
+@@ -71,6 +71,7 @@
+     let mut defs = FxHashMap::<SSAValue, (usize, usize)>::default();
+ 
+     let mut last_memory_op = None;
++    let mut pending_tex_ops: Vec<usize> = Vec::new();
+     let mut last_barrier_op = None;
+     let mut last_carry_op = None;
+ 
+@@ -90,10 +91,19 @@
+                 }
+                 last_barrier_op = Some(ip);
+             }
++            SideEffect::Tex => {
++                if let Some(mem_ip) = last_memory_op {
++                    g.add_edge(mem_ip, ip, EdgeLabel { latency: 0 });
++                }
++                pending_tex_ops.push(ip);
++            }
+             SideEffect::Memory => {
+                 if let Some(mem_ip) = last_memory_op {
+                     g.add_edge(mem_ip, ip, EdgeLabel { latency: 0 });
+                 }
++                for tex_ip in pending_tex_ops.drain(..) {
++                    g.add_edge(tex_ip, ip, EdgeLabel { latency: 0 });
++                }
+                 last_memory_op = Some(ip);
+             }
+         }
+--- a/src/nouveau/compiler/nak/opt_instr_sched_postpass.rs
++++ b/src/nouveau/compiler/nak/opt_instr_sched_postpass.rs
+@@ -41,6 +41,7 @@
+         Box::new(RegTracker::new_with(&|| RegUse::new()));
+ 
+     let mut last_memory_op = None;
++    let mut pending_tex_ops: Vec<usize> = Vec::new();
+     let mut last_barrier_op = None;
+ 
+     for ip in (0..instrs.len()).rev() {
+@@ -59,10 +60,19 @@
+                 }
+                 last_barrier_op = Some(ip);
+             }
++            SideEffect::Tex => {
++                if let Some(mem_ip) = last_memory_op {
++                    g.add_edge(ip, mem_ip, EdgeLabel { latency: 0 });
++                }
++                pending_tex_ops.push(ip);
++            }
+             SideEffect::Memory => {
+                 if let Some(mem_ip) = last_memory_op {
+                     g.add_edge(ip, mem_ip, EdgeLabel { latency: 0 });
+                 }
++                for tex_ip in pending_tex_ops.drain(..) {
++                    g.add_edge(ip, tex_ip, EdgeLabel { latency: 0 });
++                }
+                 last_memory_op = Some(ip);
+             }
+         }
+--- a/src/nouveau/compiler/nak/calc_instr_deps.rs
++++ b/src/nouveau/compiler/nak/calc_instr_deps.rs
+@@ -1043,7 +1043,18 @@
+         } else if matches!(instr.op, Op::SrcBar(_)) {
+             instr.op = Op::Nop(OpNop { label: None });
+             [instr].into()
+-        } else if sm.exec_latency(&instr.op) > 1 {
++        } else if sm.exec_latency(&instr.op) > 1
++            && (sm.sm() >= 30
++                || !matches!(
++                    instr.op,
++                    Op::Tex(_)
++                        | Op::Tld(_)
++                        | Op::Tld4(_)
++                        | Op::Tmml(_)
++                        | Op::Txd(_)
++                        | Op::Txq(_)
++                ))
++        {
+             // It's unclear exactly why but the blob inserts a Nop with a delay
+             // of 2 after every instruction which has an exec latency.  Perhaps
+             // it has something to do with .yld?  In any case, the extra 2
+--- a/src/nouveau/compiler/nak/sm20.rs
++++ b/src/nouveau/compiler/nak/sm20.rs
+@@ -3168,6 +3168,42 @@
+     }
+ }
+ 
++fn is_tex_op(op: &Op) -> bool {
++    matches!(
++        op,
++        Op::Tex(_)
++            | Op::Tld(_)
++            | Op::Tld4(_)
++            | Op::Tmml(_)
++            | Op::Txd(_)
++            | Op::Txq(_)
++    )
++}
++
++fn is_next_independent_tex(instr: &Instr, next: Option<&Instr>) -> bool {
++    if !is_tex_op(&instr.op) {
++        return false;
++    }
++    let Some(next) = next else { return false };
++    if !is_tex_op(&next.op) {
++        return false;
++    }
++    let Dst::Reg(dst) = instr.dsts()[0] else {
++        return false;
++    };
++    for src in next.srcs() {
++        if let SrcRef::Reg(r) = src.src_ref {
++            if dst.file() == r.file()
++                && dst.base_idx() < r.base_idx() + u32::from(r.comps())
++                && r.base_idx() < dst.base_idx() + u32::from(dst.comps())
++            {
++                return false;
++            }
++        }
++    }
++    true
++}
++
+ fn encode_sm20_shader(sm: &ShaderModel20, s: &Shader<'_>) -> Vec<u32> {
+     assert!(s.functions.len() == 1);
+     let func = &s.functions[0];
+@@ -3184,7 +3220,7 @@
+ 
+     let mut encoded = Vec::new();
+     for b in &func.blocks {
+-        for instr in &b.instrs {
++        for (i, instr) in b.instrs.iter().enumerate() {
+             let mut e = SM20Encoder {
+                 sm: sm,
+                 ip: encoded.len() * 4,
+@@ -3192,6 +3228,9 @@
+                 inst: [0_u32; 2],
+             };
+             instr.op.encode(&mut e);
++            if is_next_independent_tex(instr, b.instrs.get(i + 1)) {
++                e.set_field(7..9, 0x1_u8); // .t
++            }
+             e.set_pred(&instr.pred);
+             encoded.extend(&e.inst[..]);
+         }
