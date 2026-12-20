@@ -1,0 +1,22 @@
+--- a/src/nouveau/vulkan/nvk_cmd_dispatch.c
++++ b/src/nouveau/vulkan/nvk_cmd_dispatch.c
+@@ -490,6 +490,9 @@
+       .uniform = shader_changed,
+       .constant = CONSTANT_TRUE,
+    });
++
++   if (nvk_cmd_buffer_queue_flags(cmd) & VK_QUEUE_GRAPHICS_BIT)
++      cmd->state.gfx.fermi_cb0_dirty = true;
+ }
+ 
+ static VkResult
+@@ -539,9 +542,6 @@
+    P_MTHD(p, NV90C0, WAIT_REF_COUNT);
+    P_INLINE_DATA(p, 1);
+ 
+-   if (nvk_cmd_buffer_queue_flags(cmd) & VK_QUEUE_GRAPHICS_BIT)
+-      cmd->state.gfx.fermi_cb0_dirty = true;
+-
+    return VK_SUCCESS;
+ }
+ 
