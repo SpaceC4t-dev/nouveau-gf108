@@ -1,0 +1,33 @@
+--- a/src/nouveau/vulkan/nvk_cmd_meta.c
++++ b/src/nouveau/vulkan/nvk_cmd_meta.c
+@@ -214,6 +214,14 @@
+    P_IMMD(p, NV9097, SET_STATISTICS_COUNTER, {});
+    P_IMMD(p, NV9097, SET_RENDER_ENABLE_OVERRIDE, MODE_USE_RENDER_ENABLE);
+    P_IMMD(p, NV9097, SET_MME_SHADOW_RAM_CONTROL, MODE_METHOD_TRACK_WITH_FILTER);
++
++   /* Meta draws run in MODE_METHOD_PASSTHROUGH and may overwrite Fermi
++    * TIC/TSC/SU bind tables that shadow RAM replay does not restore.
++    */
++   if (nvk_device_physical(nvk_cmd_buffer_device(cmd))->info.cls_eng3d < KEPLER_A) {
++      memset(cmd->state.gfx.fermi_tex, 0, sizeof(cmd->state.gfx.fermi_tex));
++      memset(cmd->state.gfx.fermi_su, 0, sizeof(cmd->state.gfx.fermi_su));
++   }
+ }
+ 
+ static void
+@@ -237,6 +245,15 @@
+ 
+    nvk_descriptor_state_fini(cmd, &cmd->state.cs.descriptors);
+    cmd->state.cs = save->state;
++
++   /* Meta compute overwrites hardware CTA/TIC/TSC/SU state on NV90C0, so do
++    * not restore stale pre-meta Fermi cache entries from save->state.
++    */
++   if (nvk_device_physical(nvk_cmd_buffer_device(cmd))->info.cls_eng3d < KEPLER_A) {
++      cmd->state.cs.fermi_last_shader = NULL;
++      memset(cmd->state.cs.fermi_tex, 0, sizeof(cmd->state.cs.fermi_tex));
++      memset(cmd->state.cs.fermi_su, 0, sizeof(cmd->state.cs.fermi_su));
++   }
+ }
+ 
+ static void

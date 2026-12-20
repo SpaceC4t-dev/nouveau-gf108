@@ -31,6 +31,8 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
    Replaces the `5×16` switch loop in `nvk_cmd_dirty_cbufs_for_descriptors()` with a precomputed `uint16_t set_cbuf_mask[NVK_MAX_SETS]` bitmask in `struct nvk_cbuf_group` (plus fast paths for `VK_SHADER_STAGE_ALL_GRAPHICS` and single-set updates). Drops `nvk_cmd_dirty_cbufs_for_descriptors` from `3.96%` → `1.84%` in `perf` (`200k` sustained draws via Zink+NVK @ `0f`: `560.6k` → `581.1k draws/s` median, peak `587.4k/s`, `+3.7%`).
 11. **`0033-nouveau-nvk-fermi-m2mf-fill-64k.patch`**
    Raises the Fermi `nvk_cmd_fill_memory_ce()` pattern buffer from a 4 KiB stack array (`pat[1024]`) + `memcpy` to a direct `nvk_cmd_buffer_upload_alloc()` up to `NVK_CMD_MEM_SIZE` (64 KiB), cutting a 2 MiB fill from `512` → `32` `NV9039` launches, returning early for `size < 4`, and propagating upload errors via `vk_command_buffer_set_error()` (fill edge cases `4 B`–`4 MiB` + `multi_fill_wrap` pass with guards intact; `10×16 MiB` fill: `32.19 ms`, `4.85 GB/s`, 0 faults).
+12. **`0034-nouveau-nvk-fermi-invalidate-meta-caches.patch`**
+   Invalidates `cmd->state.gfx.fermi_tex`/`fermi_su` at the end of `nvk_meta_end_gfx()` (since meta draws run in `MODE_METHOD_PASSTHROUGH` and shadow RAM replay does not restore `TIC`/`TSC`/`SU` bind tables) and clears `cmd->state.cs.fermi_last_shader`/`fermi_tex`/`fermi_su` after `nvk_meta_end_compute()` restores `save->state` on Fermi (`vk_smoke` + `bench_compute_dispatch` pass, 0 faults).
 
 ## Measured Performance (`GeForce GT 730` GF108 @ `0f`: `699 / 1399 / 535 MHz`)
 
@@ -54,7 +56,7 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
 
 ## Layout
 
-- `patches/` — GF108 NVK/winsys patches (`0023`–`0033`)
+- `patches/` — GF108 NVK/winsys patches (`0023`–`0034`)
 - `configs/modprobe.d/` — openSUSE overrides enabling `nouveau` + `NvFermiMemReclock=true` while keeping `nvidia` blacklisted
 - `scripts/install-kernel.sh` — installs `nouveau-dkms`, `nouveau-utils`, `modprobe.d` configs, and enables `nouveau-dynclockd.service`
 - `scripts/build-nvk.sh` — builds isolated `libvulkan_nouveau.so` (`install/nvk/nouveau_icd_abs.json`)
