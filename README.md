@@ -35,6 +35,12 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
    Invalidates `cmd->state.gfx.fermi_tex`/`fermi_su` at the end of `nvk_meta_end_gfx()` (since meta draws run in `MODE_METHOD_PASSTHROUGH` and shadow RAM replay does not restore `TIC`/`TSC`/`SU` bind tables) and clears `cmd->state.cs.fermi_last_shader`/`fermi_tex`/`fermi_su` after `nvk_meta_end_compute()` restores `save->state` on Fermi (`vk_smoke` + `bench_compute_dispatch` pass, 0 faults).
 13. **`0035-nouveau-nvk-fermi-indirect-dispatch-cb0-dirty.patch`**
    Moves `cmd->state.gfx.fermi_cb0_dirty = true` to the end of `nvk_cmd_dispatch_fermi_setup()` so `nvk_CmdDispatchIndirect2KHR()` also flags `CB0` dirty for 3D restoration on Fermi (previously missed when `0007` moved it into `nvk_cmd_dispatch_fermi()` only, leaving `CONSTANT_BUFFER_SELECTOR` pointing at a freed `NV90C0` `CB0` VA). Verified `20/20` `indirect_dispatch -> push_const draw` + `vk_smoke`, `0` faults.
+14. **`0036-nouveau-nvk-fast-dirty-cbufs-all-stages.patch`**
+   Short-circuits `nvk_cmd_dirty_cbufs_for_descriptors()` for a single descriptor set across all graphics stages by OR-ing the five `set_cbuf_mask[sets_start]` bits directly (covering `push_descriptor_set_with_template` stage masks that include `COMPUTE_BIT`). `perf` drops `nvk_cmd_dirty_cbufs_for_descriptors` from `3.06%` to below `0.8%`; 200k draws at `0f`: `338.18 / 339.28 / 334.85 ms` (`591.4k` draws/s median, peak `597.3k/s` vs pre-`0036` `579.9k/s` median), `0` faults.
+15. **`0037-nouveau-nvk-trim-push-descriptor-upload.patch`**
+   Tracks `nvk_push_descriptor_set::size` from the layout and uploads only the aligned used size instead of the full push-descriptor buffer. `write_from_template` drops below `0.8%` in `perf` prior to `0038`; 200k draws at `0f`: `338.43 / 333.48 / 331.95 ms` (`599.7k` draws/s median, peak `602.5k/s` vs `nvc0` batched median `618.4k/s`), `0` faults.
+16. **`0038-nouveau-nvk-fast-flush-gfx-cbufs.patch`**
+   Adds an early return when no graphics cbuf group is dirty, maps shader stages directly to cbuf groups in the meshless case, and deduplicates `SET_CONSTANT_BUFFER_SELECTOR` address/size writes within a single flush call. `perf` drops `nvk_cmd_flush_gfx_cbufs` from `2.77%` to `1.85%`; 7× interleaved 200k draws at `0f` vs `0037`: top-3 avg `329.52 ms` (`606.9k/s`) vs `331.39 ms` (`603.5k/s`), peak `328.79 ms` (`608.3k/s`) vs `330.59 ms` (`605.0k/s`), outlier-trimmed mean `332.76 ms` vs `333.18 ms`, median `335.04 ms` (`596.9k/s`) vs `332.52 ms` (`601.5k/s`) while `nvc0` batched median was `324.45 ms` (`616.4k/s`) and run 6 beat `nvc0` (`328.79` vs `329.66 ms`). All checks (`vk_smoke`, `bench_compute_dispatch`, `gf108_regress`) passed, `0` faults.
 
 ## Measured Performance (`GeForce GT 730` GF108 @ `0f`: `699 / 1399 / 535 MHz`)
 
@@ -45,6 +51,19 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
 | `Zink` + patched `NVK GF108` (`0023`–`0030`) | `11.21 ms` (`446,026 draws/s`, **65%**) | `26.45 ms` (`7,561 quads/s`, **82%**) |
 | `Zink` + patched `NVK GF108` (`0023`–`0024` baseline) | `17.54 ms` (`285,000 draws/s`, 41%) | `26.50 ms` (`7,547 quads/s`, **82%**) |
 | `nvc0` (default, no batching) | `26.47 ms` (`188,876 draws/s`, 27%) | `27.26 ms` (`7,336 quads/s`, 79%) |
+
+### 200k Sustained Small-Draw Progression (`GeForce GT 730` GF108 @ `0f`)
+
+| Patch | Measurement | ms | draws/s | Peak |
+| :--- | :--- | ---: | ---: | ---: |
+| `0031` baseline | 3-run median | `356.76` | `560.6k` | — |
+| `0032` | 3-run median | `344.17` | `581.1k` | `587.4k/s` |
+| `0036` | 3-run median | `338.18` | `591.4k` | `597.3k/s` |
+| `0037` | 3-run median | `333.48` | `599.7k` | `602.5k/s` |
+| `0037` | 7× interleaved median | `332.52` | `601.5k` | `605.0k/s` |
+| `0038` | 7× interleaved top-3 avg | `329.52` | `606.9k` | `608.3k/s` |
+| `0038` | 7× interleaved median | `335.04` | `596.9k` | `608.3k/s` |
+| `nvc0` + `NOUVEAU_BATCH_DRAWS=1` | reference median | — | `~616–618k` | — |
 
 ### Native Vulkan UBO Microbenchmark (`GeForce GT 730` GF108 @ `0f`, 5,000 draws)
 
@@ -58,7 +77,7 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
 
 ## Layout
 
-- `patches/` — GF108 NVK/winsys patches (`0023`–`0035`)
+- `patches/` — GF108 NVK/winsys patches (`0023`–`0038`) and `scripts/` benchmark/regression tooling (`gf108-try.sh`, `gf108_regress.c`, `nv-mthd.py`, `watch-agent.sh`, `bench-perf.sh`)
 - `configs/modprobe.d/` — openSUSE overrides enabling `nouveau` + `NvFermiMemReclock=true` while keeping `nvidia` blacklisted
 - `scripts/install-kernel.sh` — installs `nouveau-dkms`, `nouveau-utils`, `modprobe.d` configs, and enables `nouveau-dynclockd.service`
 - `scripts/build-nvk.sh` — builds isolated `libvulkan_nouveau.so` (`install/nvk/nouveau_icd_abs.json`)

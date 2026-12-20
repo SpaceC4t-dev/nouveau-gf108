@@ -1,0 +1,37 @@
+--- a/src/nouveau/vulkan/nvk_cmd_buffer.c
++++ b/src/nouveau/vulkan/nvk_cmd_buffer.c
+@@ -971,16 +971,24 @@
+       mesh_shader != NULL && mesh_shader->info.mesh.has_task_shader;
+ 
+    const VkShaderStageFlags gfx_stages = stages & NVK_VK_GRAPHICS_STAGE_BITS;
+-   uint32_t groups;
+-   if (likely(!has_task_shader && gfx_stages == VK_SHADER_STAGE_ALL_GRAPHICS)) {
+-      groups = BITFIELD_MASK(5);
+-   } else {
+-      groups = 0;
+-      u_foreach_bit(i, gfx_stages) {
+-         mesa_shader_stage stage = vk_to_mesa_shader_stage(1 << i);
+-         uint32_t g = nvk_cbuf_binding_for_stage(stage, has_task_shader);
+-         groups |= BITFIELD_BIT(g);
+-      }
++   if (likely(sets_end == sets_start + 1 && sets_start < NVK_MAX_SETS &&
++              !has_task_shader &&
++              (gfx_stages & VK_SHADER_STAGE_ALL_GRAPHICS) ==
++                 VK_SHADER_STAGE_ALL_GRAPHICS)) {
++      struct nvk_cbuf_group *g = cmd->state.gfx.cbuf_groups;
++      g[0].dirty |= g[0].set_cbuf_mask[sets_start];
++      g[1].dirty |= g[1].set_cbuf_mask[sets_start];
++      g[2].dirty |= g[2].set_cbuf_mask[sets_start];
++      g[3].dirty |= g[3].set_cbuf_mask[sets_start];
++      g[4].dirty |= g[4].set_cbuf_mask[sets_start];
++      return;
++   }
++
++   uint32_t groups = 0;
++   u_foreach_bit(i, gfx_stages) {
++      mesa_shader_stage stage = vk_to_mesa_shader_stage(1 << i);
++      uint32_t g = nvk_cbuf_binding_for_stage(stage, has_task_shader);
++      groups |= BITFIELD_BIT(g);
+    }
+ 
+    if (likely(sets_end == sets_start + 1 && sets_start < NVK_MAX_SETS)) {

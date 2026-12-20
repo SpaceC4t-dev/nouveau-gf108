@@ -70,7 +70,7 @@ dmesg_new() { ssh_cmd "$DMESG | tail -n +$(( ${1:-0} + 1 )) | grep -iE 'nouveau|
 PATCH_APPLIED=0
 cleanup() {
   local rc=$?
-  ssh_cmd "$SUDO nouveau-ctrl auto >/dev/null 2>&1 || true" || true
+  ssh_cmd "$SUDO nouveau-ctrl set auto >/dev/null 2>&1 || true" || true
   if [ "$PATCH_APPLIED" -eq 1 ] && [ "$KEEP_ON_FAIL" -eq 0 ] && [ "$rc" -ne 0 ]; then
     echo "-- reverting patch and rebuilding (remote tree stays clean)"
     ssh_cmd "patch -d $MESA_SRC -Np1 --fuzz=0 -R -i ${TMP}.patch >/dev/null && export PATH=\$HOME/.cargo/bin:\$PATH && meson compile -C $GF108_NVK_DIR/build >/dev/null && meson install -C $GF108_NVK_DIR/build --no-rebuild >/dev/null" ||

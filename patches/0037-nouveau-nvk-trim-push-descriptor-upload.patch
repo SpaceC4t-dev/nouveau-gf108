@@ -1,0 +1,57 @@
+--- a/src/nouveau/vulkan/nvk_descriptor_set.h
++++ b/src/nouveau/vulkan/nvk_descriptor_set.h
+@@ -62,6 +62,7 @@
+ }
+ 
+ struct nvk_push_descriptor_set {
++   uint32_t size;
+    uint8_t data[NVK_PUSH_DESCRIPTOR_SET_SIZE];
+ };
+ 
+--- a/src/nouveau/vulkan/nvk_descriptor_set.c
++++ b/src/nouveau/vulkan/nvk_descriptor_set.c
+@@ -530,6 +530,8 @@
+    const struct nvk_physical_device *pdev = nvk_device_physical(dev);
+ 
+    assert(layout->non_variable_descriptor_buffer_size < sizeof(push_set->data));
++   push_set->size = MAX2(push_set->size,
++                         layout->non_variable_descriptor_buffer_size);
+    struct nvk_descriptor_writer w;
+    nvk_descriptor_writer_init_push(pdev, &w, layout, push_set);
+ 
+@@ -1068,6 +1070,9 @@
+ {
+    const struct nvk_physical_device *pdev = nvk_device_physical(dev);
+ 
++   assert(layout->non_variable_descriptor_buffer_size <= sizeof(push_set->data));
++   push_set->size = MAX2(push_set->size,
++                         layout->non_variable_descriptor_buffer_size);
+    struct nvk_descriptor_writer w;
+    nvk_descriptor_writer_init_push(pdev, &w, layout, push_set);
+    write_from_template(&w, template, data);
+--- a/src/nouveau/vulkan/nvk_cmd_buffer.c
++++ b/src/nouveau/vulkan/nvk_cmd_buffer.c
+@@ -1335,9 +1335,13 @@
+          continue;
+ 
+       struct nvk_push_descriptor_set *push_set = desc->sets[set_idx].push;
++      const uint32_t upload_size = push_set->size > 0
++         ? MIN2(align(push_set->size, min_cbuf_alignment),
++                sizeof(push_set->data))
++         : sizeof(push_set->data);
+       uint64_t push_set_addr;
+       result = nvk_cmd_buffer_upload_data(cmd, push_set->data,
+-                                          sizeof(push_set->data),
++                                          upload_size,
+                                           min_cbuf_alignment,
+                                           &push_set_addr);
+       if (unlikely(result != VK_SUCCESS)) {
+@@ -1347,7 +1351,7 @@
+ 
+       struct nvk_buffer_address set_addr = {
+          .base_addr = push_set_addr,
+-         .size = sizeof(push_set->data),
++         .size = upload_size,
+       };
+       nvk_descriptor_state_set_root(cmd, desc, sets[set_idx], set_addr);
+    }

@@ -1,0 +1,112 @@
+--- a/src/nouveau/vulkan/nvk_cmd_draw.c
++++ b/src/nouveau/vulkan/nvk_cmd_draw.c
+@@ -4361,6 +4361,11 @@
+ void
+ nvk_cmd_flush_gfx_cbufs(struct nvk_cmd_buffer *cmd)
+ {
++   struct nvk_cbuf_group *groups = cmd->state.gfx.cbuf_groups;
++   if (!(groups[0].dirty | groups[1].dirty | groups[2].dirty |
++         groups[3].dirty | groups[4].dirty))
++      return;
++
+    struct nvk_device *dev = nvk_cmd_buffer_device(cmd);
+    const struct nvk_physical_device *pdev = nvk_device_physical(dev);
+    const uint32_t min_cbuf_alignment = nvk_min_cbuf_alignment(&pdev->info);
+@@ -4368,29 +4373,35 @@
+ 
+    const struct nvk_shader *mesh_shader =
+       cmd->state.gfx.shaders[MESA_SHADER_MESH];
+-   const bool has_task_shader =
+-      mesh_shader != NULL && mesh_shader->info.mesh.has_task_shader;
+-
+-   /* Find cbuf maps for the 5 cbuf groups */
+-   const struct nvk_shader *cbuf_shaders[5] = { NULL, };
+-   for (mesa_shader_stage stage = 0; stage < MESA_SHADER_MESH_STAGES; stage++) {
+-      const struct nvk_shader *shader = cmd->state.gfx.shaders[stage];
+-      if (shader == NULL)
+-         continue;
++   const struct nvk_shader *cbuf_shaders[5];
++   if (likely(mesh_shader == NULL)) {
++      for (uint32_t g = 0; g < 5; g++)
++         cbuf_shaders[g] = cmd->state.gfx.shaders[g];
++   } else {
++      const bool has_task_shader = mesh_shader->info.mesh.has_task_shader;
++      memset(cbuf_shaders, 0, sizeof(cbuf_shaders));
++      for (mesa_shader_stage stage = 0; stage < MESA_SHADER_MESH_STAGES; stage++) {
++         const struct nvk_shader *shader = cmd->state.gfx.shaders[stage];
++         if (shader == NULL)
++            continue;
+ 
+-      uint32_t group = nvk_cbuf_binding_for_stage(stage, has_task_shader);
+-      assert(group < ARRAY_SIZE(cbuf_shaders));
+-      cbuf_shaders[group] = shader;
++         uint32_t group = nvk_cbuf_binding_for_stage(stage, has_task_shader);
++         assert(group < ARRAY_SIZE(cbuf_shaders));
++         cbuf_shaders[group] = shader;
++      }
+    }
+ 
+    bool bound_any_cbuf = false;
++   bool has_sel = false;
++   uint64_t sel_addr = 0;
++   uint32_t sel_size = 0;
+    for (uint32_t g = 0; g < ARRAY_SIZE(cbuf_shaders); g++) {
+-      if (cbuf_shaders[g] == NULL)
++      struct nvk_cbuf_group *group = &groups[g];
++      if (!group->dirty || cbuf_shaders[g] == NULL)
+          continue;
+ 
+       const struct nvk_shader *shader = cbuf_shaders[g];
+       const struct nvk_cbuf_map *cbuf_map = &shader->cbuf_map;
+-      struct nvk_cbuf_group *group = &cmd->state.gfx.cbuf_groups[g];
+ 
+       /* We only bother to re-bind cbufs that are in use */
+       const uint32_t rebind =
+@@ -4413,20 +4424,36 @@
+             ba.size = align(ba.size, min_cbuf_alignment);
+             ba.size = MIN2(ba.size, NVK_MAX_CBUF_SIZE);
+ 
+-            struct nv_push *p = nvk_cmd_buffer_push(cmd, 6);
+-
+             if (ba.size > 0) {
+-               P_MTHD(p, NV9097, SET_CONSTANT_BUFFER_SELECTOR_A);
+-               P_NV9097_SET_CONSTANT_BUFFER_SELECTOR_A(p, ba.size);
+-               P_NV9097_SET_CONSTANT_BUFFER_SELECTOR_B(p, ba.base_addr >> 32);
+-               P_NV9097_SET_CONSTANT_BUFFER_SELECTOR_C(p, ba.base_addr);
++               if (!has_sel || sel_addr != ba.base_addr || sel_size != ba.size) {
++                  struct nv_push *p = nvk_cmd_buffer_push(cmd, 6);
++                  P_MTHD(p, NV9097, SET_CONSTANT_BUFFER_SELECTOR_A);
++                  P_NV9097_SET_CONSTANT_BUFFER_SELECTOR_A(p, ba.size);
++                  P_NV9097_SET_CONSTANT_BUFFER_SELECTOR_B(p, ba.base_addr >> 32);
++                  P_NV9097_SET_CONSTANT_BUFFER_SELECTOR_C(p, ba.base_addr);
++                  P_IMMD(p, NV9097, BIND_GROUP_CONSTANT_BUFFER(g), {
++                     .valid = VALID_TRUE,
++                     .shader_slot = c,
++                  });
++                  has_sel = true;
++                  sel_addr = ba.base_addr;
++                  sel_size = ba.size;
++               } else {
++                  struct nv_push *p = nvk_cmd_buffer_push(cmd, 2);
++                  P_IMMD(p, NV9097, BIND_GROUP_CONSTANT_BUFFER(g), {
++                     .valid = VALID_TRUE,
++                     .shader_slot = c,
++                  });
++               }
++            } else {
++               struct nv_push *p = nvk_cmd_buffer_push(cmd, 2);
++               P_IMMD(p, NV9097, BIND_GROUP_CONSTANT_BUFFER(g), {
++                  .valid = VALID_FALSE,
++                  .shader_slot = c,
++               });
+             }
+-
+-            P_IMMD(p, NV9097, BIND_GROUP_CONSTANT_BUFFER(g), {
+-               .valid = ba.size > 0,
+-               .shader_slot = c,
+-            });
+          } else {
++            has_sel = false;
+             uint64_t desc_addr =
+                nvk_cmd_buffer_get_cbuf_descriptor_addr(cmd, desc, cbuf);
+ 
