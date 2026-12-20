@@ -41,6 +41,14 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
    Tracks `nvk_push_descriptor_set::size` from the layout and uploads only the aligned used size instead of the full push-descriptor buffer. `write_from_template` drops below `0.8%` in `perf` prior to `0038`; 200k draws at `0f`: `338.43 / 333.48 / 331.95 ms` (`599.7k` draws/s median, peak `602.5k/s` vs `nvc0` batched median `618.4k/s`), `0` faults.
 16. **`0038-nouveau-nvk-fast-flush-gfx-cbufs.patch`**
    Adds an early return when no graphics cbuf group is dirty, maps shader stages directly to cbuf groups in the meshless case, and deduplicates `SET_CONSTANT_BUFFER_SELECTOR` address/size writes within a single flush call. `perf` drops `nvk_cmd_flush_gfx_cbufs` from `2.77%` to `1.85%`; 7× interleaved 200k draws at `0f` vs `0037`: top-3 avg `329.52 ms` (`606.9k/s`) vs `331.39 ms` (`603.5k/s`), peak `328.79 ms` (`608.3k/s`) vs `330.59 ms` (`605.0k/s`), outlier-trimmed mean `332.76 ms` vs `333.18 ms`, median `335.04 ms` (`596.9k/s`) vs `332.52 ms` (`601.5k/s`) while `nvc0` batched median was `324.45 ms` (`616.4k/s`) and run 6 beat `nvc0` (`328.79` vs `329.66 ms`). All checks (`vk_smoke`, `bench_compute_dispatch`, `gf108_regress`) passed, `0` faults.
+17. **`0039-nouveau-nvk-fermi-enable-compression.patch`** *(pairs with `nouveau-dkms` `0051-drm-nouveau-free-vram-comptags-on-dtor.patch`)*
+   Lowers `nvkmd_nouveau_pdev.c`'s `.has_compression` gate from `MAXWELL_A` to `FERMI_A` when the kernel advertises `NOUVEAU_GETPARAM_COMPRESSION` (`1`, `128 KiB` pages on GF108). Together with the `nouveau-dkms` `0051` fix (which releases leaked UVMM `memory->tags` in `nvkm_vram_dtor()` so `fb->tags.mm` doesn't exhaust and drop both NVK and `nvc0` to uncompressed), `glmark2-es2-drm` jumped from **`1195` → `1562`** (`+30.7%`, `94.9%` of `nvc0`), `0` faults.
+18. **`0040-nouveau-nak-sm20-drop-uniform-crs.patch`**
+   Replaces `SYNC`/`BRK`/`CONT` with plain `Op::Bra` when every block referencing the CR target label is uniform (`!divergent`) so `opt_crs` drops the paired `SSY`/`PBK`/`PCNT`, and runs `opt_jump_thread()` when no CR branches remain (`loop.frag`: `58` → `52` instrs, `770` → `748` static cycles). All gates passed, `0` faults.
+19. **`0041-nouveau-nvk-no-shader-int16-pre-volta.patch`**
+   Disables `shaderInt16` pre-Volta so Zink stops emitting `int16` mediump loop counters that NAK widens to 32-bit and truncates back with `prmt [0x9910]` (`delay=9`) per iteration. `bench_loop2` `mediump` improved from `0.751 / 4.821 ms` → `0.651 / 4.006 ms` (`90.4` → **`74.6 µs/iter`**, vs `nvc0` `72.7 µs/iter`), `0` faults.
+20. **`0042-nouveau-nvk-strip-unused-fs-color-outputs.patch`**
+   Repurposes `nak_fs_key::pad` as `color_output_mask` (`0` = keep all 8, `sizeof == 4` unchanged) and strips unused non-dual-source `FRAG_RESULT_DATA0..7` stores when `state->rp` attachments are valid (`loop.frag`: `49` → `21` instrs, `40` → `24` GPRs, `omap.target` `0xffffffff` → `0x0000000f`). With `ZINK_DEBUG=noshobj` (so Zink supplies `state->rp`), `es2_fragcolor` matches `nvc0` (`0.524 / 3.782 ms` vs `0.519 / 3.777 ms`, **`99.9%`**), `200k` draws peaked at `314.00 ms` (`636.9k/s`), and `glmark2-es2-drm` hit **`1598`** (`97.1%` of `nvc0`), `0` faults.
 
 ## Measured Performance (`GeForce GT 730` GF108 @ `0f`: `699 / 1399 / 535 MHz`)
 
@@ -77,34 +85,35 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
 
 ### Real-World Validation: `glmark2-es2-drm` (`1024×768` @ `0f`, `duration=2`)
 
-All **33/33 scenes passed** on `Zink+NVK` (`0038`) with **`0` new `dmesg` faults**, revealing a much larger shader/fillrate gap than synthetic small-draw CPU benches:
+All **33/33 scenes passed** on `Zink+NVK` with **`0` new `dmesg` faults**. After enabling Fermi compression (`0039` + `nouveau-dkms` `0051`) and fixing uniform loop CR ops, `int16` counter `prmt`, and unused ES2 MRT broadcasts (`0040`–`0042` + `ZINK_DEBUG=noshobj`), the overall score climbed from **`1195` (`72.6%`) → `1562` (`94.9%`) → `1598` (`97.1%`)** vs `nvc0` batched (`NOUVEAU_BATCH_DRAWS=1`) **`1646`**:
 
-- **Overall Score:** `Zink+NVK` **`1195`** vs `nvc0` batched (`NOUVEAU_BATCH_DRAWS=1`) **`1646`** (**`72.6%`** of `nvc0`).
+| Scene | `Zink+NVK` `0038` | `Zink+NVK` `0039` + `dkms 0051` | `Zink+NVK` `0039`–`0042` + `noshobj` | `nvc0` batched | % of `nvc0` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `[build]` use-vbo=false / true | `1964 / 2099` | `2660 / 2974` | **`2646 / 2973`** | `2315 / 2804` | **114% / 106%** |
+| `[texture]` nearest / linear / mipmap | `1383 / 1371 / 1410` | `1909 / 1878 / 1947` | **`1907 / 1883 / 2146`** | `2114 / 2079 / 2189` | `90% / 91% / 98%` |
+| `[shading]` gouraud / blinn / phong / cel | `1619 / 1610 / 1585 / 1591` | `2068 / 2058 / 1983 / 2012` | **`2072 / 2063 / 1989 / 2018`** | `1961 / 1961 / 1951 / 1931` | **102–106%** |
+| `[bump]` high-poly / normals / height | `1265 / 1791 / 1544` | `1485 / 2424 / 1992` | **`1486 / 2428 / 1993`** | `1285 / 2768 / 2369` | **116%** / `88% / 84%` |
+| `[effect2d]` 3×3 / 5×5 kernel | `668 / 316` | `786 / 338` | `785 / 339` | `1052 / 533` | `75% / 64%` |
+| `[pulsar]` default | `1221` | `1879` | **`1878`** | `1876` | **100.1%** |
+| `[desktop]` blur / shadow | `240 / 469` | `238 / 467` | `258 / 467` | `347 / 567` | `74% / 82%` |
+| `[buffer]` map / subdata (non-interleaved) | `1156 / 1159` | `1237 / 1203` | **`1206 / 1209`** | `1077 / 1106` | **112% / 109%** |
+| `[buffer]` map (interleaved) | `1149` | `1371` | **`1373`** | `1256` | **109%** |
+| `[ideas]` | `1397` | `1654` | **`1741`** | `1825` | `95.4%` |
+| `[jellyfish]` | `597` | `644` | **`730`** | `662` | **110.3%** |
+| `[terrain]` | `67` | `68` | **`79`** | `85` | `92.9%` |
+| `[shadow]` | `627` | `1202` | **`1296`** | `1295` | **100.1%** |
+| `[refract]` | `112` | `122` | `122` | `134` | `91.0%` |
+| `[conditionals]` (0/0, 5/0, 0/5) | `1491 / 1414 / 1492` | `2197 / 1714 / 2192` | **`2194 / 1714 / 2192`** | `2200 / 2078 / 2200` | **99.7%** / `82%` / **99.6%** |
+| `[function]` low / medium | `1492 / 1398` | `2103 / 1692` | `2104 / 1692` | `2179 / 1964` | `96.6% / 86.2%` |
+| `[loop]` false / uniform=false / **uniform=true** | `1492 / 1493 /` **`813`** | `2099 / 2094 /` **`906`** | `2099 / 2100 /` **`1598`** | `2185 / 2186 /` **`1833`** | `96% / 96% /` **`87.2%`** |
+| **Overall Score** | **`1195`** | **`1562`** | **`1598`** | **`1646`** | **`97.1%`** |
 
-| Scene | `Zink+NVK` | `nvc0` batched | Ratio (`nvc0 / zink`) |
-| :--- | :---: | :---: | :---: |
-| `[build]` use-vbo=false / true | `1964 / 2099 FPS` | `2315 / 2804 FPS` | `1.18× / 1.34×` |
-| `[texture]` nearest / linear / mipmap | `1383 / 1371 / 1410 FPS` | `2114 / 2079 / 2189 FPS` | **`1.53–1.55×`** |
-| `[shading]` gouraud / blinn / phong / cel | `1619 / 1610 / 1585 / 1591 FPS` | `1961 / 1961 / 1951 / 1931 FPS` | `1.21–1.23×` |
-| `[bump]` high-poly / normals / height | `1265 / 1791 / 1544 FPS` | `1285 / 2768 / 2369 FPS` | `1.02× / 1.55× / 1.53×` |
-| `[effect2d]` 3×3 / 5×5 kernel | `668 / 316 FPS` | `1052 / 533 FPS` | **`1.57× / 1.69×`** |
-| `[pulsar]` default | `1221 FPS` | `1876 FPS` | `1.54×` |
-| `[desktop]` blur / shadow | `240 / 469 FPS` | `347 / 567 FPS` | `1.45× / 1.21×` |
-| `[buffer]` map / subdata (non-interleaved) | `1156 / 1159 FPS` | `1077 / 1106 FPS` | **`0.93–0.95×` (Zink faster)** |
-| `[buffer]` map (interleaved) | `1149 FPS` | `1256 FPS` | `1.09×` |
-| `[ideas]` | `1397 FPS` | `1825 FPS` | `1.31×` |
-| `[jellyfish]` | `597 FPS` | `662 FPS` | `1.11×` |
-| `[terrain]` | `67 FPS` (`15.03 ms`) | `85 FPS` (`11.81 ms`) | `1.27×` |
-| `[shadow]` | `627 FPS` (`1.60 ms`) | `1295 FPS` (`0.77 ms`) | **`2.07×`** |
-| `[refract]` | `112 FPS` (`8.95 ms`) | `134 FPS` (`7.49 ms`) | `1.20×` |
-| `[conditionals]` (0/0, 5/0, 0/5) | `1491 / 1414 / 1492 FPS` | `2200 / 2078 / 2200 FPS` | `1.47×` |
-| `[function]` low / medium | `1492 / 1398 FPS` | `2179 / 1964 FPS` | `1.46× / 1.40×` |
-| `[loop]` false / uniform=false / **uniform=true** | `1492 / 1493 /` **`813 FPS`** | `2185 / 2186 /` **`1833 FPS`** | `1.46× / 1.46× /` **`2.25×`** |
-
-### Real-World Bugs Found
-1. **`glmark2-drm` (Desktop GL) segfaults on `Zink+NVK`** right after `Best EGLConfig ID: 0x24` (`nvc0` batched passes with `796 FPS` on `build`).
-2. **`glmark2-es2-drm --validate --off-screen` segfaults at `0x0` on both `nvc0` and `Zink+NVK`** (bug in `glmark2-2023.01` DRM validate mode).
-3. **`vulkaninfo --summary` exits `RC=1` on NVK** with `vkGetPhysicalDeviceDisplayPropertiesKHR` and `vkGetPhysicalDeviceDisplayPlanePropertiesKHR` failing with `ERROR_OUT_OF_HOST_MEMORY` (plus `No DRI3 support detected` under `Xvfb`).
+### Real-World Bugs Found & Resolved
+1. **`glmark2-drm` (Desktop GL) crash was a Mesa version mismatch** (system Mesa `26.2.8` Zink talking to built `26.3.2` NVK); with matched build-tree libs it passes **33/33** scenes (score matched ES2).
+2. **`vulkaninfo --summary` `ERROR_OUT_OF_HOST_MEMORY` is headless/DRM-master, not NVK:** render nodes (`/dev/dri/renderD129` and Intel `renderD128`) return `EACCES` on `drmModeGetResources()`, which Mesa `wsi_common_display.c` maps to `VK_ERROR_OUT_OF_HOST_MEMORY`.
+3. **`glmark2-es2-drm --validate --off-screen` segfaults at `0x0` on both `nvc0` and `Zink+NVK`** (bug in `glmark2-2023.01` DRM validate mode).
+4. **`glmark2-es2-drm` intermittently segfaults at `0x87185` on startup** when launched immediately after `echo on > status` because it does not null-check `drmModeGetCrtc()`; pass `--winsys-options drm-device=/dev/dri/cardX` and wait `sleep 1.5` after forcing the connector on.
+5. **`nouveau-dkms` UVMM comptag leak (`0051`):** `nvkm_uvmm_mthd_raw_map()` set `.no_comp = false` on a stack-local `struct nvkm_vma` and dropped `vma.tags` without `nvkm_memory_tags_put()`, exhausting `fb->tags.mm` for both NVK and `nvc0`. Fixed in `nouveau-dkms` `patches/0051-drm-nouveau-free-vram-comptags-on-dtor.patch` (`nvkm_vram_dtor()`).
 
 ## Testing Methodology (Headless GF108)
 
@@ -122,6 +131,7 @@ All **33/33 scenes passed** on `Zink+NVK` (`0038`) with **`0` new `dmesg` faults
 
   sudo sh -c 'echo on > /sys/class/drm/card2-HDMI-A-2/status'
   sudo nouveau-ctrl set 0f >/dev/null
+  sleep 1.5
   MARK=$(sudo dmesg | wc -l)
 
   VK_ENV="VK_DRIVER_FILES=$HOME/playground/nvk-fermi-build/nouveau_icd_abs.json"
@@ -138,7 +148,7 @@ All **33/33 scenes passed** on `Zink+NVK` (`0038`) with **`0` new `dmesg` faults
 
 ## Layout
 
-- `patches/` — GF108 NVK/winsys patches (`0023`–`0038`) and `scripts/` benchmark/regression tooling (`gf108-try.sh`, `gf108_regress.c`, `nv-mthd.py`, `watch-agent.sh`, `bench-perf.sh`)
+- `patches/` — GF108 NVK/NAK/winsys patches (`0023`–`0042`) and `scripts/` benchmark/regression tooling (`gf108-try.sh`, `gf108_regress.c`, `nv-mthd.py`, `watch-agent.sh`, `bench-perf.sh`)
 - `configs/modprobe.d/` — openSUSE overrides enabling `nouveau` + `NvFermiMemReclock=true` while keeping `nvidia` blacklisted
 - `scripts/install-kernel.sh` — installs `nouveau-dkms`, `nouveau-utils`, `modprobe.d` configs, and enables `nouveau-dynclockd.service`
 - `scripts/build-nvk.sh` — builds isolated `libvulkan_nouveau.so` (`install/nvk/nouveau_icd_abs.json`)
