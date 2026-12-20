@@ -7,7 +7,7 @@
   - `~/playground/nvk-fermi-build/mesa-26.3.2/` — **patched through `0045`** (`build/`, `install/`, `nouveau_icd_abs.json`). Local `work/nvk/mesa-26.3.2/` (if present) is unpatched vanilla Mesa `26.3.2` — always diff against remote.
   - `~/playground/mesa-aliveos-build/install/` — Gallium `nvc0` (`NOUVEAU_BATCH_DRAWS=1`) + `zink`.
   - `~/playground/vulkan-nouveau-aliveos/testing/` — `vk_smoke`, `bench_compute_dispatch`.
-  - `~/playground/nouveau-gf108/` — remote copy is **behind**: `HEAD` = `45c91dd`, `TODO.md` untracked there, `patches/0025`–`0027` untracked. Code through `2a80dce` is present; the docs-only `c12b307` and current `TODO.md` are not synced.
+  - `~/playground/nouveau-gf108/` — synced to `origin/main` (was previously stale at `45c91dd`).
 - **Verified performance (`200k` small draws @ P-state `0f`, `699/1399/535 MHz`):**
   - `Zink+NVK` (`0038`): `329.52 ms` top-3 avg (**`606.9k draws/s`**), peak `328.79 ms` (**`608.3k/s`**), median `335.04 ms` (`596.9k/s`).
   - `nvc0` batched (`NOUVEAU_BATCH_DRAWS=1`): `~616–618k draws/s` median.
@@ -77,7 +77,9 @@ GF108-specific, so it belongs upstream, not in `patches/`.
     - **`0043`** (`32,768` SM20 reg file in `max_warps_per_sm` / `next_occupancy_cliff`): drops `15_RGB` `40` → `24` GPRs (`3.424` → `2.399 ms`, `-29.9%`), lifts `[desktop] blur` `258` → **`299`**, score `1600`.
     - **`0044`** (hoist `bcsel` out of `ffract` and common-factor `fmul` in `nak_nir_algebraic.py`): `cond_5` `48` → `38` instrs (`0.415` → `0.308 ms`, beats `nvc0` `0.362 ms`), lifts `[conditionals] 5/0` `1716` → **`1933`**, score `1605`.
     - **`0045`** (`SideEffect::Tex`, SM20 tex `estimate_variable_latency = 128`, skip dead `nop` after tex ops on SM20 while keeping `nop` after `Op::Exit`/`MemBar`, emit `.t` `0x1` on independent adjacent tex ops): lifts `[effect2d]` `786 / 339` → **`1004 / 422`** (`+27.7% / +24.5%`), `[desktop] blur` **`301`**, `200k` draws peaked **`313.95 ms` (`637.0k draws/s`)**, quads **`26.28 ms`**, score **`1609`** (`0` faults).
-    - Note: skipping `nop` after `Op::Exit` on SM20 regressed `[loop] uniform=true` `1599` → `1457` (though `[texture]` hit `2080/2051` and `[desktop] shadow` `539` in that run, score `1615`) — left out of `0045` pending targeted investigation.
+    - Note: skipping `nop` after `Op::Exit` on SM20 regressed `[loop] uniform=true` `1599` → `1457` in `glmark2` (and tested identical to `0.001 ms` on settled surfaceless microbenches `tex_1`, `e2d_3x3`, `e2d_5x3`, `blur_11`, `loop_5`, `cond_5`) — intentionally kept out of `0045`. Bottom-up `Tex`-deferral in `opt_instr_sched_prepass.rs` (`0046` experiment) regressed `e2d_3x3` (`0.548` → `0.790 ms`) and was reverted.
+    - `scripts/run-nvk.sh` now defaults `ZINK_DEBUG="${ZINK_DEBUG:-noshobj}"` so `0042` engages automatically under Zink without hiding `VK_EXT_shader_object` from `vk_smoke.c`.
+    - `patches/dkms/0051-drm-nouveau-free-vram-comptags-on-dtor.patch` mirrors the live `nouveau-dkms` fix (`218bb00` on `gf108`).
     - Remaining minor gaps vs `nvc0`: `[effect2d] 5×5` (`422` vs `533`), `[desktop] blur` (`301` vs `347`), `[desktop] shadow` (`467` vs `567`), `[ideas]` (`1580` vs `1825`), `[function] medium` (`1689` vs `1964`), `[loop] uniform=true` (`1598` vs `1833`).
   - Headless DRM note: pass `--winsys-options drm-device=/dev/dri/cardX` (device minor may change after `modprobe` reload) and wait `sleep 1.5` after `echo on > status` + `nouveau-ctrl set 0f` to avoid `glmark2-2023.01` dereferencing a NULL `drmModeGetCrtc()` at `0x87185`.
 - **Previous baseline (`0038`, uncompressed, for reference):** Full `glmark2-es2-drm --off-screen` (`1024×768` @ `0f`, `duration=2`) passed **33/33 scenes** (`1195` vs `nvc0` batched `1646` = `72.6%`). See `README.md` for full table & headless DRM methodology.

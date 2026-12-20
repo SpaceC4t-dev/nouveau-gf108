@@ -1,0 +1,26 @@
+# Release any remaining HW compression tags when a VRAM nvkm_memory object is destroyed.
+# nvkm_uvmm_mthd_raw_map() enables .no_comp = false on a stack-local struct nvkm_vma and
+# drops vma.tags without calling nvkm_memory_tags_put(), leaking fb->tags.mm entries on
+# every compressed UVMM mapping until both NVK and nvc0 silently fall back to uncompressed.
+--- a/nvkm/subdev/fb/ram.c
++++ b/nvkm/subdev/fb/ram.c
+@@ -89,6 +89,19 @@ nvkm_vram_dtor(struct nvkm_memory *memory)
+ 	struct nvkm_mm_node *next = vram->mn;
+ 	struct nvkm_mm_node *node;
+ 
++	if (memory->tags && vram->ram && vram->ram->fb) {
++		struct nvkm_fb *fb = vram->ram->fb;
++
++		mutex_lock(&fb->tags.mutex);
++		if (memory->tags) {
++			if (memory->tags->mn)
++				nvkm_mm_free(&fb->tags.mm, &memory->tags->mn);
++			kfree(memory->tags);
++			memory->tags = NULL;
++		}
++		mutex_unlock(&fb->tags.mutex);
++	}
++
+ 	if (next) {
+ 		if (likely(next->nl_entry.next)){
+ 			mutex_lock(&vram->ram->mutex);

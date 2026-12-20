@@ -48,7 +48,7 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
 19. **`0041-nouveau-nvk-no-shader-int16-pre-volta.patch`**
    Disables `shaderInt16` pre-Volta so Zink stops emitting `int16` mediump loop counters that NAK widens to 32-bit and truncates back with `prmt [0x9910]` (`delay=9`) per iteration. `bench_loop2` `mediump` improved from `0.751 / 4.821 ms` → `0.651 / 4.006 ms` (`90.4` → **`74.6 µs/iter`**, vs `nvc0` `72.7 µs/iter`), `0` faults.
 20. **`0042-nouveau-nvk-strip-unused-fs-color-outputs.patch`**
-   Repurposes `nak_fs_key::pad` as `color_output_mask` (`0` = keep all 8, `sizeof == 4` unchanged) and strips unused non-dual-source `FRAG_RESULT_DATA0..7` stores when `state->rp` attachments are valid (`loop.frag`: `49` → `21` instrs, `40` → `24` GPRs, `omap.target` `0xffffffff` → `0x0000000f`). With `ZINK_DEBUG=noshobj` (so Zink supplies `state->rp`), `es2_fragcolor` matches `nvc0` (`0.524 / 3.782 ms` vs `0.519 / 3.777 ms`, **`99.9%`**), `200k` draws peaked at `314.00 ms` (`636.9k/s`), and `glmark2-es2-drm` hit **`1598`** (`97.1%` of `nvc0`), `0` faults.
+   Repurposes `nak_fs_key::pad` as `color_output_mask` (`0` = keep all 8, `sizeof == 4` unchanged) and strips unused non-dual-source `FRAG_RESULT_DATA0..7` stores when `state->rp` attachments are valid (`loop.frag`: `49` → `21` instrs, `40` → `24` GPRs, `omap.target` `0xffffffff` → `0x0000000f`). With `ZINK_DEBUG=noshobj` (now defaulted in `scripts/run-nvk.sh` so Zink supplies `state->rp`), `es2_fragcolor` matches `nvc0` (`0.524 / 3.782 ms` vs `0.519 / 3.777 ms`, **`99.9%`**), `200k` draws peaked at `314.00 ms` (`636.9k/s`), and `glmark2-es2-drm` hit **`1598`** (`97.1%` of `nvc0`), `0` faults.
 21. **`0043-nouveau-nak-sm20-32k-reg-file.patch`**
    Fixes `max_warps_per_sm()` (`ir.rs`) and `next_occupancy_cliff()` (`opt_instr_sched_prepass.rs`) to use SM20's real `32,768`-GPR register file (`sm.sm() < 30`) instead of Kepler+'s hardcoded `65,536`. Previously NAK thought `40` GPRs still gave `48` warps/SM on Fermi when it actually dropped occupancy from `40` → `24` warps/SM (`-40%`). Drops `15_RGB` from `40` → `24` GPRs (`3.424` → **`2.399 ms`**, `-29.9%`), lifts `[desktop] blur` `258` → **`299 FPS`** (`+15.9%`), `200k` draws peaked `635.4k/s`, and `glmark2-es2-drm` hit **`1600`**, `0` faults.
 22. **`0044-nouveau-nak-hoist-bcsel-fract-fmul.patch`**
@@ -154,7 +154,7 @@ All **33/33 scenes passed** on `Zink+NVK` with **`0` new `dmesg` faults**. After
 
 ## Layout
 
-- `patches/` — GF108 NVK/NAK/winsys patches (`0023`–`0045`) and `scripts/` benchmark/regression tooling (`gf108-try.sh`, `gf108_regress.c`, `nv-mthd.py`, `watch-agent.sh`, `bench-perf.sh`)
+- `patches/` — GF108 NVK/NAK/winsys patches (`0023`–`0045`), `patches/dkms/` (`0051` comptag leak fix mirror), and `scripts/` benchmark/regression tooling (`gf108-try.sh`, `gf108_regress.c`, `nv-mthd.py`, `watch-agent.sh`, `bench-perf.sh`)
 - `configs/modprobe.d/` — openSUSE overrides enabling `nouveau` + `NvFermiMemReclock=true` while keeping `nvidia` blacklisted
 - `scripts/install-kernel.sh` — installs `nouveau-dkms`, `nouveau-utils`, `modprobe.d` configs, and enables `nouveau-dynclockd.service`
 - `scripts/build-nvk.sh` — builds isolated `libvulkan_nouveau.so` (`install/nvk/nouveau_icd_abs.json`)
