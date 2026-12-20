@@ -25,6 +25,12 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
    Routes `nvk_CmdCopyMemoryKHR` through `NV9039` M2MF linear DMA (chunked by 64 KiB) on Fermi (`cls_eng3d < KEPLER_A`) instead of `vk_meta_copy_memory` on `NV90C0` compute. Eliminates stale-VRAM (`0xff000000`) `glBufferData(GL_STATIC_DRAW)` readbacks and dropped draws after heavy UBO-promoted draw loops (`10/10` alternating `vk_ubo_bench` → Zink verification runs pass, 0 faults).
 8. **`0030-nouveau-nvk-fermi-m2mf-fill-memory.patch`**
    Routes `nvk_CmdFillMemoryKHR` through the existing Fermi `NV9039` M2MF linear-DMA path in `nvk_cmd_fill_memory_ce()` instead of `vk_meta_fill_memory` on `NV90C0` compute (copy/fill edge-case suite passes 18/18 from 1 B / unaligned up to 2 MiB, 0 faults).
+9. **`0031-nouveau-nak-sm20-promote-literals-to-cbuf.patch`**
+   Enables NAK `c[1]` literal-constant promotion (`0019`) on Fermi (`SM20`/`SM21`) while keeping Kepler (`SM30`/`SM32`) on the old path. Wires `OpFFma`/`OpIMad` `src2` through `copy_alu_src_if_imm_or_cbuf()` in `sm20.rs` (both float and integer/SU `c[1]` silicon tests pass bit-exact on GF108, 0 faults).
+10. **`0032-nouveau-nvk-fast-dirty-cbufs-mask.patch`**
+   Replaces the `5×16` switch loop in `nvk_cmd_dirty_cbufs_for_descriptors()` with a precomputed `uint16_t set_cbuf_mask[NVK_MAX_SETS]` bitmask in `struct nvk_cbuf_group` (plus fast paths for `VK_SHADER_STAGE_ALL_GRAPHICS` and single-set updates). Drops `nvk_cmd_dirty_cbufs_for_descriptors` from `3.96%` → `1.84%` in `perf` (`200k` sustained draws via Zink+NVK @ `0f`: `560.6k` → `581.1k draws/s` median, peak `587.4k/s`, `+3.7%`).
+11. **`0033-nouveau-nvk-fermi-m2mf-fill-64k.patch`**
+   Raises the Fermi `nvk_cmd_fill_memory_ce()` pattern buffer from a 4 KiB stack array (`pat[1024]`) + `memcpy` to a direct `nvk_cmd_buffer_upload_alloc()` up to `NVK_CMD_MEM_SIZE` (64 KiB), cutting a 2 MiB fill from `512` → `32` `NV9039` launches, returning early for `size < 4`, and propagating upload errors via `vk_command_buffer_set_error()` (fill edge cases `4 B`–`4 MiB` + `multi_fill_wrap` pass with guards intact; `10×16 MiB` fill: `32.19 ms`, `4.85 GB/s`, 0 faults).
 
 ## Measured Performance (`GeForce GT 730` GF108 @ `0f`: `699 / 1399 / 535 MHz`)
 
@@ -48,7 +54,7 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
 
 ## Layout
 
-- `patches/` — GF108 NVK/winsys patches (`0023`–`0030`)
+- `patches/` — GF108 NVK/winsys patches (`0023`–`0033`)
 - `configs/modprobe.d/` — openSUSE overrides enabling `nouveau` + `NvFermiMemReclock=true` while keeping `nvidia` blacklisted
 - `scripts/install-kernel.sh` — installs `nouveau-dkms`, `nouveau-utils`, `modprobe.d` configs, and enables `nouveau-dynclockd.service`
 - `scripts/build-nvk.sh` — builds isolated `libvulkan_nouveau.so` (`install/nvk/nouveau_icd_abs.json`)

@@ -1,0 +1,45 @@
+# Enable NAK c[1] literal-constant promotion (0019) on Fermi (SM20/SM21).
+# sm20.rs encode_form_a_opt_dst() and encode_form_b_explicit_src() already
+# encode AluSrc::CBuf (16-bit byte offset at 26..42, 4-bit bank at 42..46,
+# operand type 1/2 at 46..48), and NVK already reserves/uploads c[1]
+# (NVK_CBUF_TYPE_SHADER_DATA) for Fermi via 0019.
+#
+# Keep Kepler (SM30/SM32) on the old path until validated there.
+--- a/src/nouveau/compiler/nak/legalize.rs
++++ b/src/nouveau/compiler/nak/legalize.rs
+@@ -384,8 +384,13 @@
+                 | SrcType::I32
+                 | SrcType::B32
+         );
+-        // SM20/SM32 encodings have no constant-bank ALU source form.
+-        if !src_type_ok || self.sm() < 50 || !src.is_unmodified() {
++        // SM20/SM21 encode constant-bank ALU sources in form_a/form_b; keep
++        // Kepler (SM30/SM32) on the old path until tested there.
++        if !src_type_ok
++            || self.sm() < 20
++            || (self.sm() >= 30 && self.sm() < 50)
++            || !src.is_unmodified()
++        {
+             return false;
+         }
+         let SrcRef::Imm32(value) = src.src_ref else {
+--- a/src/nouveau/compiler/nak/sm20.rs
++++ b/src/nouveau/compiler/nak/sm20.rs
+@@ -626,7 +626,7 @@
+             b.copy_alu_src(src1, GPR, SrcType::F32);
+         }
+         if src_is_reg(src1, GPR) {
+-            b.copy_alu_src_if_imm(src2, GPR, SrcType::F32);
++            b.copy_alu_src_if_imm_or_cbuf(src2, GPR, SrcType::F32);
+         } else {
+             b.copy_alu_src_if_not_reg(src2, GPR, SrcType::F32);
+         }
+@@ -1180,7 +1180,7 @@
+             b.copy_alu_src_and_lower_ineg(src2, GPR, SrcType::ALU);
+         }
+         if src_is_reg(src1, GPR) {
+-            b.copy_alu_src_if_imm(src2, GPR, SrcType::ALU);
++            b.copy_alu_src_if_imm_or_cbuf(src2, GPR, SrcType::ALU);
+         } else {
+             b.copy_alu_src_if_not_reg(src2, GPR, SrcType::ALU);
+         }

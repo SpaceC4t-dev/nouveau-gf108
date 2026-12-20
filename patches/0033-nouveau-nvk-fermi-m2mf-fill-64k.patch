@@ -1,0 +1,34 @@
+--- a/src/nouveau/vulkan/nvk_cmd_copy.c
++++ b/src/nouveau/vulkan/nvk_cmd_copy.c
+@@ -1163,15 +1163,25 @@
+    const struct nvk_physical_device *pdev =
+       nvk_device_physical(nvk_cmd_buffer_device(cmd));
+    if (pdev->info.cls_eng3d < KEPLER_A) {
+-      uint32_t pat[1024];
+-      uint32_t pat_bytes = MIN2(size, sizeof(pat)) & ~3u;
++      uint32_t pat_bytes = (uint32_t)MIN2(size, (uint64_t)NVK_CMD_MEM_SIZE) & ~3u;
++      if (pat_bytes == 0)
++         return;
++
++      uint64_t pat_addr = 0;
++      void *pat_map = NULL;
++      VkResult result =
++         nvk_cmd_buffer_upload_alloc(cmd, pat_bytes, 64, &pat_addr, &pat_map);
++      if (unlikely(result != VK_SUCCESS)) {
++         vk_command_buffer_set_error(&cmd->vk, result);
++         return;
++      }
++
++      uint32_t *pat = pat_map;
+       for (uint32_t i = 0; i < pat_bytes / 4; i++)
+          pat[i] = data;
+-      uint64_t pat_addr = 0;
+-      if (pat_bytes > 0)
+-         nvk_cmd_buffer_upload_data(cmd, pat, pat_bytes, 64, &pat_addr);
++
+       while (size >= 4) {
+-         uint32_t chunk = MIN2(size, pat_bytes) & ~3u;
++         uint32_t chunk = (uint32_t)MIN2(size, (uint64_t)pat_bytes) & ~3u;
+          nvk_cmd_m2mf_linear_copy(cmd, dst_addr, pat_addr, chunk);
+          dst_addr += chunk;
+          size -= chunk;
