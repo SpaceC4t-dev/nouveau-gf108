@@ -1,0 +1,51 @@
+--- a/src/nouveau/vulkan/nvk_cmd_buffer.c
++++ b/src/nouveau/vulkan/nvk_cmd_buffer.c
+@@ -1405,18 +1405,38 @@
+    }
+ 
+    case NVK_CBUF_TYPE_UBO_DESC: {
+-      if (desc->sets[cbuf->desc_set].type != NVK_DESCRIPTOR_SET_TYPE_PUSH)
+-         return false;
++      if (desc->sets[cbuf->desc_set].type == NVK_DESCRIPTOR_SET_TYPE_PUSH) {
++         struct nvk_push_descriptor_set *push = desc->sets[cbuf->desc_set].push;
++         if (push == NULL)
++            return false;
+ 
+-      struct nvk_push_descriptor_set *push = desc->sets[cbuf->desc_set].push;
+-      if (push == NULL)
+-         return false;
++         assert(cbuf->desc_offset < NVK_PUSH_DESCRIPTOR_SET_SIZE);
++         union nvk_buffer_descriptor buf_desc;
++         memcpy(&buf_desc, &push->data[cbuf->desc_offset], sizeof(buf_desc));
++         *addr_out = nvk_ubo_descriptor_addr(pdev, buf_desc);
++         return true;
++      }
+ 
+-      assert(cbuf->desc_offset < NVK_PUSH_DESCRIPTOR_SET_SIZE);
+-      union nvk_buffer_descriptor desc;
+-      memcpy(&desc, &push->data[cbuf->desc_offset], sizeof(desc));
+-      *addr_out = nvk_ubo_descriptor_addr(pdev, desc);
+-      return true;
++      if (pdev->info.cls_eng3d < KEPLER_A &&
++          desc->sets[cbuf->desc_set].type == NVK_DESCRIPTOR_SET_TYPE_SET) {
++         struct nvk_descriptor_set *set = desc->sets[cbuf->desc_set].set;
++         if (set != NULL && set->map != NULL &&
++             !(set->layout->flags &
++               VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT) &&
++             cbuf->desc_offset + sizeof(union nvk_buffer_descriptor) <= set->size_B) {
++            union nvk_buffer_descriptor buf_desc;
++            memcpy(&buf_desc, (const uint8_t *)set->map + cbuf->desc_offset,
++                   sizeof(buf_desc));
++            struct nvk_buffer_address ba = nvk_ubo_descriptor_addr(pdev, buf_desc);
++            const uint32_t min_cbuf_alignment = nvk_min_cbuf_alignment(&pdev->info);
++            if (ba.size == 0 || (ba.base_addr % min_cbuf_alignment) == 0) {
++               *addr_out = ba;
++               return true;
++            }
++         }
++      }
++
++      return false;
+    }
+ 
+    default:

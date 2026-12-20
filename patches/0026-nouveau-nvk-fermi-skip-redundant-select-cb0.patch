@@ -1,0 +1,11 @@
+--- a/src/nouveau/vulkan/nvk_cmd_draw.c
++++ b/src/nouveau/vulkan/nvk_cmd_draw.c
+@@ -4445,7 +4445,7 @@
+     * parameters and similar MME root table updates always hit the root
+     * descriptor table and not some random UBO.
+     */
+-   if (bound_any_cbuf || nvk_cmd_buffer_3d_cls(cmd) < KEPLER_A) {
++   if (bound_any_cbuf) {
+       struct nv_push *p = nvk_cmd_buffer_push(cmd, 2);
+       P_1INC(p, NV9097, CALL_MME_MACRO(NVK_MME_SELECT_CB0));
+       P_INLINE_DATA(p, 0);

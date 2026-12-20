@@ -1,0 +1,12 @@
+--- a/src/nouveau/vulkan/nvk_nir_lower_descriptors.c
++++ b/src/nouveau/vulkan/nvk_nir_lower_descriptors.c
+@@ -501,7 +501,8 @@
+       /* Prior to Turing, indirect cbufs require splitting the pushbuf and
+        * pushing bits of the descriptor set.  Do this only for vertex UBOs
+        * where the constant-cache path is a win. */
+-      if (ctx->dev_info->cls_eng3d < TURING_A &&
++      if (ctx->dev_info->cls_eng3d >= KEPLER_A &&
++          ctx->dev_info->cls_eng3d < TURING_A &&
+           cbufs[i].key.type == NVK_CBUF_TYPE_UBO_DESC &&
+           (nir->info.stage != MESA_SHADER_VERTEX ||
+            cbufs[i].use_count < 16))

@@ -10,9 +10,19 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
 ## Added GF108 Fixes (`patches/`)
 
 1. **`0023-nouveau-nvk-fermi-wfi-end-rendering.patch`**
-   Emits `NV9097_WAIT_FOR_IDLE` on Fermi (`cls_eng3d < KEPLER_A`) at the start of `nvk_CmdEndRendering2KHR`. Fixes back-to-back dynamic-rendering / `vk_meta_copy_buffer_to_image` state corruption on GF108 that caused `PT_NOT_PRESENT` PGRAPH write faults and zeroed `compute_fp16_tex` readbacks (`vk_smoke` passes 20/20, 0 faults).
+   Emits `NV9097_WAIT_FOR_IDLE` on Fermi (`cls_eng3d < KEPLER_A`) at the start of `nvk_CmdEndRendering2KHR`. Fixes back-to-back dynamic-rendering / `vk_meta_copy_buffer_to_image` state corruption on GF108 that caused `PT_NOT_PRESENT` PGRAPH write faults and zeroed `compute_fp16_tex` readbacks (`vk_smoke` passes 20/20, 0 faults). Tested `FLUSH_PENDING_WRITES` as a lighter alternative; it deterministically failed `vk_smoke` 3/3 with `PT_NOT_PRESENT`.
 2. **`0024-nouveau-ws-query-graph-units-after-ctx.patch`**
    Queries `NOUVEAU_GETPARAM_GRAPH_UNITS` *after* `nouveau_ws_context_create()`. On a freshly loaded `nouveau` before any GR context wakes `PGRAPH`, querying beforehand returned `gpc=0, tpc=0`, causing NVK to push `0` to `NV90C0_SET_MAX_SM_COUNT` (`mthd 0758`) and trigger `DATA_ERROR [INVALID_VALUE]`.
+3. **`0025-nouveau-nvk-clear-push-dirty.patch`**
+   Clears `desc->push_dirty = 0` at the end of `nvk_cmd_buffer_flush_push_descriptors()` (previously never cleared because `u_foreach_bit()` iterates a local copy, causing redundant 1 KiB uploads + `LOAD_CONSTANT_BUFFER` updates on subsequent draws).
+4. **`0026-nouveau-nvk-fermi-skip-redundant-select-cb0.patch`**
+   Calls `NVK_MME_SELECT_CB0` in `nvk_cmd_flush_gfx_cbufs()` only when `bound_any_cbuf` is true on Fermi instead of unconditionally on every draw.
+5. **`0027-nouveau-nvk-fermi-promote-all-ubo-cbufs.patch`**
+   Promotes `NVK_CBUF_TYPE_UBO_DESC` to hardware constant banks on Fermi (`cls_eng3d < KEPLER_A`) across graphics stages even when `use_count < 16` (eliminating dependent global-memory pointer chases in small shaders).
+6. **`0028-nouveau-nvk-fermi-cpu-set-ubo-desc.patch`**
+   Reads static (`!UPDATE_AFTER_BIND_POOL_BIT`) `NVK_DESCRIPTOR_SET_TYPE_SET` UBO descriptors directly from `set->map` on the CPU on Fermi, avoiding indirect pushbuf splits (`nvk_cmd_buffer_push_indirect`) when `0027` promotes them.
+7. **`0029-nouveau-nvk-fermi-m2mf-copy-memory.patch`**
+   Routes `nvk_CmdCopyMemoryKHR` through `NV9039` M2MF linear DMA (chunked by 64 KiB) on Fermi (`cls_eng3d < KEPLER_A`) instead of `vk_meta_copy_memory` on `NV90C0` compute. Eliminates stale-VRAM (`0xff000000`) `glBufferData(GL_STATIC_DRAW)` readbacks and dropped draws after heavy UBO-promoted draw loops (`10/10` alternating `vk_ubo_bench` → Zink verification runs pass, 0 faults).
 
 ## Measured Performance (`GeForce GT 730` GF108 @ `0f`: `699 / 1399 / 535 MHz`)
 
@@ -20,12 +30,23 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
 | :--- | :---: | :---: |
 | `NVIDIA 390.157` (proprietary, no Vulkan) | `7.28 ms` (`687,146 draws/s`) | `21.62 ms` (`9,251 quads/s`) |
 | `nvc0` + `NOUVEAU_BATCH_DRAWS=1` (`mesa-aliveos`) | `8.18 ms` (`611,320 draws/s`, **89%**) | `26.44 ms` (`7,564 quads/s`, **82%**) |
-| `Zink` + patched `NVK GF108` | `17.10 ms` (`292,346 draws/s`, 43%) | `26.50 ms` (`7,547 quads/s`, **82%**) |
+| `Zink` + patched `NVK GF108` (`0023`–`0029`) | `11.35 ms` (`440,612 draws/s`, **64%**) | `26.46 ms` (`7,557 quads/s`, **82%**) |
+| `Zink` + patched `NVK GF108` (`0023`–`0024` baseline) | `17.54 ms` (`285,000 draws/s`, 41%) | `26.50 ms` (`7,547 quads/s`, **82%**) |
 | `nvc0` (default, no batching) | `26.47 ms` (`188,876 draws/s`, 27%) | `27.26 ms` (`7,336 quads/s`, 79%) |
+
+### Native Vulkan UBO Microbenchmark (`GeForce GT 730` GF108 @ `0f`, 5,000 draws)
+
+| Case | Upstream `0022` | `0027` only | `0027` + `0028` + `0029` | Speedup |
+| :--- | :---: | :---: | :---: | :---: |
+| `SET_1_load_rotating` | `8.75 ms` | `11.41 ms` | `7.33 ms` (`681,796/s`) | **1.19×** |
+| `SET_16_load_rotating` | `24.25 ms` | `11.80 ms` | `9.36 ms` (`534,090/s`) | **2.59×** |
+| `PUSH_1_load_rotating` | `8.69 ms` | `6.88 ms` | `7.25 ms` (`689,770/s`) | **1.20×** |
+| `PUSH_16_load_rotating` | `24.28 ms` | `9.15 ms` | `9.51 ms` (`525,896/s`) | **2.55×** |
+| `SET_1_load_static` | `6.16 ms` | `6.00 ms` | `6.16 ms` (`812,252/s`) | **1.00×** |
 
 ## Layout
 
-- `patches/` — GF108 NVK/winsys patches (`0023`, `0024`)
+- `patches/` — GF108 NVK/winsys patches (`0023`–`0029`)
 - `configs/modprobe.d/` — openSUSE overrides enabling `nouveau` + `NvFermiMemReclock=true` while keeping `nvidia` blacklisted
 - `scripts/install-kernel.sh` — installs `nouveau-dkms`, `nouveau-utils`, `modprobe.d` configs, and enables `nouveau-dynclockd.service`
 - `scripts/build-nvk.sh` — builds isolated `libvulkan_nouveau.so` (`install/nvk/nouveau_icd_abs.json`)

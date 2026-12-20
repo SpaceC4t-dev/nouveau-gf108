@@ -1,0 +1,10 @@
+--- a/src/nouveau/vulkan/nvk_cmd_buffer.c
++++ b/src/nouveau/vulkan/nvk_cmd_buffer.c
+@@ -1345,6 +1345,7 @@
+       };
+       nvk_descriptor_state_set_root(cmd, desc, sets[set_idx], set_addr);
+    }
++   desc->push_dirty = 0;
+ }
+ 
+ void

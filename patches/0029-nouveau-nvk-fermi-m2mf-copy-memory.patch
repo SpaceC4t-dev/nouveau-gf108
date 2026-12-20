@@ -1,0 +1,50 @@
+--- a/src/nouveau/vulkan/nvk_cmd_buffer.h
++++ b/src/nouveau/vulkan/nvk_cmd_buffer.h
+@@ -501,6 +501,7 @@
+                             uint64_t dst_addr, uint64_t size,
+                             uint32_t data);
+ 
++void nvk_cmd_m2mf_linear_copy(struct nvk_cmd_buffer *cmd, uint64_t dst_addr, uint64_t src_addr, uint32_t size);
+ void nvk_cmd_copy_memory_ce(struct nvk_cmd_buffer *cmd,
+                             const VkCopyDeviceMemoryInfoKHR *pCopyMemoryInfo);
+ void nvk_cmd_copy_memory_to_image_ce(struct nvk_cmd_buffer *cmd,
+--- a/src/nouveau/vulkan/nvk_cmd_copy.c
++++ b/src/nouveau/vulkan/nvk_cmd_copy.c
+@@ -1131,7 +1131,7 @@
+    }
+ }
+ 
+-static void
++void
+ nvk_cmd_m2mf_linear_copy(struct nvk_cmd_buffer *cmd,
+                          uint64_t dst_addr, uint64_t src_addr, uint32_t size)
+ {
+--- a/src/nouveau/vulkan/nvk_cmd_meta.c
++++ b/src/nouveau/vulkan/nvk_cmd_meta.c
+@@ -4,6 +4,7 @@
+  */
+ #include "nvk_buffer.h"
+ #include "nvk_cmd_buffer.h"
++#include "cla097.h"
+ 
+ #include "nvk_descriptor_set.h"
+ #include "nvk_device.h"
+@@ -561,6 +562,18 @@
+    VK_FROM_HANDLE(nvk_cmd_buffer, cmd, commandBuffer);
+ 
+    VkQueueFlags queue_flags = nvk_cmd_buffer_queue_flags(cmd);
++   if (nvk_device_physical(nvk_cmd_buffer_device(cmd))->info.cls_eng3d < KEPLER_A) {
++      for (uint32_t i = 0; i < pCopyMemoryInfo->regionCount; i++) {
++         const VkDeviceMemoryCopyKHR *r = &pCopyMemoryInfo->pRegions[i];
++         uint64_t dst = r->dstRange.address, src = r->srcRange.address, sz = r->srcRange.size;
++         while (sz > 0) {
++            uint32_t chunk = (uint32_t)MIN2(sz, 1u << 16);
++            nvk_cmd_m2mf_linear_copy(cmd, dst, src, chunk);
++            dst += chunk; src += chunk; sz -= chunk;
++         }
++      }
++      return;
++   }
+    if (queue_flags & VK_QUEUE_COMPUTE_BIT) {
+       nvk_cmd_copy_memory_meta(cmd, pCopyMemoryInfo);
+    } else {
