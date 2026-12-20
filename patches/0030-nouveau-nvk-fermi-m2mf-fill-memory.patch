@@ -1,0 +1,12 @@
+--- a/src/nouveau/vulkan/nvk_cmd_meta.c
++++ b/src/nouveau/vulkan/nvk_cmd_meta.c
+@@ -602,7 +602,8 @@
+    VK_FROM_HANDLE(nvk_cmd_buffer, cmd, commandBuffer);
+ 
+    VkQueueFlags queue_flags = nvk_cmd_buffer_queue_flags(cmd);
+-   if (queue_flags & VK_QUEUE_COMPUTE_BIT) {
++   if ((queue_flags & VK_QUEUE_COMPUTE_BIT) &&
++       nvk_device_physical(nvk_cmd_buffer_device(cmd))->info.cls_eng3d >= KEPLER_A) {
+       nvk_cmd_fill_memory_meta(cmd, pDstRange, dstFlags, data);
+    } else {
+       nvk_cmd_fill_memory_ce(cmd, pDstRange->address, pDstRange->size, data);

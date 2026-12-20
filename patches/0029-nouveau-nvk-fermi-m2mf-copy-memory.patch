@@ -26,10 +26,10 @@
  #include "nvk_buffer.h"
  #include "nvk_cmd_buffer.h"
 +#include "cla097.h"
- 
  #include "nvk_descriptor_set.h"
  #include "nvk_device.h"
-@@ -561,6 +562,18 @@
+ #include "nvk_entrypoints.h"
+@@ -559,6 +560,18 @@
     VK_FROM_HANDLE(nvk_cmd_buffer, cmd, commandBuffer);
  
     VkQueueFlags queue_flags = nvk_cmd_buffer_queue_flags(cmd);

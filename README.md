@@ -23,6 +23,8 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
    Reads static (`!UPDATE_AFTER_BIND_POOL_BIT`) `NVK_DESCRIPTOR_SET_TYPE_SET` UBO descriptors directly from `set->map` on the CPU on Fermi, avoiding indirect pushbuf splits (`nvk_cmd_buffer_push_indirect`) when `0027` promotes them.
 7. **`0029-nouveau-nvk-fermi-m2mf-copy-memory.patch`**
    Routes `nvk_CmdCopyMemoryKHR` through `NV9039` M2MF linear DMA (chunked by 64 KiB) on Fermi (`cls_eng3d < KEPLER_A`) instead of `vk_meta_copy_memory` on `NV90C0` compute. Eliminates stale-VRAM (`0xff000000`) `glBufferData(GL_STATIC_DRAW)` readbacks and dropped draws after heavy UBO-promoted draw loops (`10/10` alternating `vk_ubo_bench` → Zink verification runs pass, 0 faults).
+8. **`0030-nouveau-nvk-fermi-m2mf-fill-memory.patch`**
+   Routes `nvk_CmdFillMemoryKHR` through the existing Fermi `NV9039` M2MF linear-DMA path in `nvk_cmd_fill_memory_ce()` instead of `vk_meta_fill_memory` on `NV90C0` compute (copy/fill edge-case suite passes 18/18 from 1 B / unaligned up to 2 MiB, 0 faults).
 
 ## Measured Performance (`GeForce GT 730` GF108 @ `0f`: `699 / 1399 / 535 MHz`)
 
@@ -30,7 +32,7 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
 | :--- | :---: | :---: |
 | `NVIDIA 390.157` (proprietary, no Vulkan) | `7.28 ms` (`687,146 draws/s`) | `21.62 ms` (`9,251 quads/s`) |
 | `nvc0` + `NOUVEAU_BATCH_DRAWS=1` (`mesa-aliveos`) | `8.18 ms` (`611,320 draws/s`, **89%**) | `26.44 ms` (`7,564 quads/s`, **82%**) |
-| `Zink` + patched `NVK GF108` (`0023`–`0029`) | `11.35 ms` (`440,612 draws/s`, **64%**) | `26.46 ms` (`7,557 quads/s`, **82%**) |
+| `Zink` + patched `NVK GF108` (`0023`–`0030`) | `11.21 ms` (`446,026 draws/s`, **65%**) | `26.45 ms` (`7,561 quads/s`, **82%**) |
 | `Zink` + patched `NVK GF108` (`0023`–`0024` baseline) | `17.54 ms` (`285,000 draws/s`, 41%) | `26.50 ms` (`7,547 quads/s`, **82%**) |
 | `nvc0` (default, no batching) | `26.47 ms` (`188,876 draws/s`, 27%) | `27.26 ms` (`7,336 quads/s`, 79%) |
 
@@ -46,7 +48,7 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
 
 ## Layout
 
-- `patches/` — GF108 NVK/winsys patches (`0023`–`0029`)
+- `patches/` — GF108 NVK/winsys patches (`0023`–`0030`)
 - `configs/modprobe.d/` — openSUSE overrides enabling `nouveau` + `NvFermiMemReclock=true` while keeping `nvidia` blacklisted
 - `scripts/install-kernel.sh` — installs `nouveau-dkms`, `nouveau-utils`, `modprobe.d` configs, and enables `nouveau-dynclockd.service`
 - `scripts/build-nvk.sh` — builds isolated `libvulkan_nouveau.so` (`install/nvk/nouveau_icd_abs.json`)
