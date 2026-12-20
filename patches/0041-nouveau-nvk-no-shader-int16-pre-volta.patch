@@ -1,0 +1,22 @@
+From: GF108 Bring-up <nouveau-gf108@local>
+Subject: [PATCH] nouveau/nvk: disable shaderInt16 on pre-Volta SMs
+
+NAK's lower_bit_size_cb() widens all 16-bit integer ALU ops to 32-bit,
+so advertising shaderInt16 on pre-Volta causes Zink to emit int16
+mediump loop counters and phis that NAK immediately widens to 32-bit
+and then truncates/sign-extends back with `prmt [0x9910]` (delay=9) on
+every loop iteration. In glmark2's mediump loop shader, disabling
+shaderInt16 eliminates the per-iteration prmt and matches highp speed.
+
+diff --git a/src/nouveau/vulkan/nvk_physical_device.c b/src/nouveau/vulkan/nvk_physical_device.c
+--- a/src/nouveau/vulkan/nvk_physical_device.c
++++ b/src/nouveau/vulkan/nvk_physical_device.c
+@@ -394,7 +394,7 @@
+       .shaderCullDistance = true,
+       .shaderFloat64 = true,
+       .shaderInt64 = true,
+-      .shaderInt16 = true,
++      .shaderInt16 = info->cls_eng3d >= VOLTA_A,
+       .shaderResourceResidency = info->cls_eng3d >= VOLTA_A,
+       .shaderResourceMinLod = info->cls_eng3d >= VOLTA_A,
+       .sparseBinding = info->cls_eng3d >= MAXWELL_B,

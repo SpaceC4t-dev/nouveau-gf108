@@ -1,0 +1,97 @@
+From: GF108 Bring-up <nouveau-gf108@local>
+Subject: [PATCH] nouveau/nvk: strip unused fragment color outputs when RP attachments are known
+
+Zink lowers GLSL ES 2.0 gl_FragColor to writes to all 8 MRTs
+(FRAG_RESULT_DATA0..7). On Fermi, keeping unused DATA1..7 outputs emits
+~28-31 redundant MOVs at exit and inflates GPR usage to 40, cutting
+glmark2-style ES2 loop performance by ~24%.
+
+Repurpose the unused pad byte in nak_fs_key as color_output_mask
+(0 = unknown / keep all 8), populate it from state->rp when the render
+pass attachment list is valid, and drop non-dual-source DATA0..7 stores
+outside that mask in nak_nir_lower_fs_outputs().
+
+diff --git a/src/nouveau/compiler/nak.h b/src/nouveau/compiler/nak.h
+--- a/src/nouveau/compiler/nak.h
++++ b/src/nouveau/compiler/nak.h
+@@ -60,7 +60,8 @@ struct nak_fs_key {
+    bool force_sample_shading;
+    bool uses_underestimate;
+ 
+-   uint8_t pad;
++   /** Bitmask of active color attachments, or 0 if unknown (keep all). */
++   uint8_t color_output_mask;
+ };
+ PRAGMA_DIAGNOSTIC_POP
+ static_assert(sizeof(struct nak_fs_key) == 4, "This struct has no holes");
+diff --git a/src/nouveau/compiler/nak_nir.c b/src/nouveau/compiler/nak_nir.c
+--- a/src/nouveau/compiler/nak_nir.c
++++ b/src/nouveau/compiler/nak_nir.c
+@@ -801,6 +801,19 @@ lower_fs_output_intrin(nir_builder *b, nir_intrinsic_instr *intrin, void *_data)
+    b->cursor = nir_before_instr(&intrin->instr);
+ 
+    const nir_io_semantics sem = nir_intrinsic_io_semantics(intrin);
++   const struct nak_fs_key *fs_key = _data;
++   if (fs_key && fs_key->color_output_mask &&
++       sem.location >= FRAG_RESULT_DATA0 &&
++       sem.location < FRAG_RESULT_DATA0 + 8 &&
++       sem.dual_source_blend_index == 0 &&
++       !b->shader->info.fs.color_is_dual_source) {
++      uint32_t rt = (sem.location - FRAG_RESULT_DATA0) +
++                    nir_src_as_uint(intrin->src[1]);
++      if (rt < 8 && !(fs_key->color_output_mask & (1u << rt))) {
++         nir_instr_remove(&intrin->instr);
++         return true;
++      }
++   }
+    uint16_t addr = nak_fs_out_addr(sem.location, sem.dual_source_blend_index) +
+                    nir_src_as_uint(intrin->src[1]) * 16 +
+                    nir_intrinsic_component(intrin) * 4;
+@@ -821,14 +834,14 @@ lower_fs_output_intrin(nir_builder *b, nir_intrinsic_instr *intrin, void *_data)
+ }
+ 
+ static bool
+-nak_nir_lower_fs_outputs(nir_shader *nir)
++nak_nir_lower_fs_outputs(nir_shader *nir, const struct nak_fs_key *fs_key)
+ {
+    if (nir->info.outputs_written == 0)
+       return false;
+ 
+    bool progress = nir_shader_intrinsics_pass(nir, lower_fs_output_intrin,
+                                               nir_metadata_control_flow,
+-                                              NULL);
++                                              (void *)fs_key);
+ 
+    if (progress) {
+       /* We need a copy_fs_outputs_nv intrinsic so NAK knows where to place
+@@ -1840,7 +1853,7 @@ nak_preprocess_nir(nir_shader *nir, const struct nak_compiler *nak,
+ 
+    case MESA_SHADER_FRAGMENT:
+       OPT(nir, nak_nir_lower_fs_inputs, nak, fs_key);
+-      OPT(nir, nak_nir_lower_fs_outputs);
++      OPT(nir, nak_nir_lower_fs_outputs, fs_key);
+       break;
+ 
+    case MESA_SHADER_COMPUTE:
+diff --git a/src/nouveau/vulkan/nvk_shader.c b/src/nouveau/vulkan/nvk_shader.c
+--- a/src/nouveau/vulkan/nvk_shader.c
++++ b/src/nouveau/vulkan/nvk_shader.c
+@@ -227,6 +227,18 @@ nvk_populate_fs_key(struct nak_fs_key *key,
+    const struct vk_multisample_state *ms = state->ms;
+    if (ms != NULL && ms->sample_shading_enable)
+       key->force_sample_shading = true;
++
++   if (state->rp != NULL &&
++       state->rp->attachments != MESA_VK_RP_ATTACHMENT_INFO_INVALID &&
++       state->rp->color_attachment_count > 0 &&
++       state->rp->color_attachment_count <= 8) {
++      uint8_t mask = 0;
++      for (uint8_t i = 0; i < state->rp->color_attachment_count; i++) {
++         if (state->rp->color_attachment_formats[i] != VK_FORMAT_UNDEFINED)
++            mask |= (1u << i);
++      }
++      key->color_output_mask = mask;
++   }
+ }
+ 
+ static void
