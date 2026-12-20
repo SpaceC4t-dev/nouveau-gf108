@@ -1,18 +1,18 @@
 # GF108 TODO & Agent Handoff
 
-## Current Baseline (`main` @ `2a80dce`)
+## Current Baseline (`main` @ `c12b307`)
 - **Hardware:** NVIDIA Fermi **GF108** (`GeForce GT 730`, `10de:0f02`) on remote host `ssh gf108` (`user@192.168.1.104`, passwordless key auth via `~/.ssh/config`).
 - **DRM nodes:** `/dev/dri/renderD129` = GF108 (`10de:0f02`, `nouveau`); `/dev/dri/renderD128` = Intel Haswell (`8086:0412`, `i915`).
 - **Remote paths:**
   - `~/playground/nvk-fermi-build/mesa-26.3.2/` — **patched through `0038`** (`build/`, `install/`, `nouveau_icd_abs.json`). Local `work/nvk/mesa-26.3.2/` (if present) is unpatched vanilla Mesa `26.3.2` — always diff against remote.
   - `~/playground/mesa-aliveos-build/install/` — Gallium `nvc0` (`NOUVEAU_BATCH_DRAWS=1`) + `zink`.
   - `~/playground/vulkan-nouveau-aliveos/testing/` — `vk_smoke`, `bench_compute_dispatch`.
-  - `~/playground/nouveau-gf108/` — synced through `2a80dce` (`0036`–`0038`, `gf108-try.sh`, `README.md`).
+  - `~/playground/nouveau-gf108/` — remote copy is **behind**: `HEAD` = `45c91dd`, `TODO.md` untracked there, `patches/0025`–`0027` untracked. Code through `2a80dce` is present; the docs-only `c12b307` and current `TODO.md` are not synced.
 - **Verified performance (`200k` small draws @ P-state `0f`, `699/1399/535 MHz`):**
   - `Zink+NVK` (`0038`): `329.52 ms` top-3 avg (**`606.9k draws/s`**), peak `328.79 ms` (**`608.3k/s`**), median `335.04 ms` (`596.9k/s`).
   - `nvc0` batched (`NOUVEAU_BATCH_DRAWS=1`): `~616–618k draws/s` median.
   - All gates green: `vk_smoke`, `bench_compute_dispatch`, `gf108_regress`, `0` new `dmesg` faults.
-- **Note:** `main` (`2a80dce`) is ahead of `origin/main` (not pushed yet). `patches/experiments/` is intentionally untracked.
+- **Note:** `patches/experiments/0023-fermi-flush-pending-writes.patch` is intentionally untracked.
 
 ## Environment & Safety Rules
 - **Single GPU lock:** never run concurrent GPU tests on `gf108`.
@@ -26,7 +26,11 @@
     - Headless ES2: `EGL_PLATFORM=surfaceless $ZINK_BASE`
   - `NVC0_BASE="MESA_LOADER_DRIVER_OVERRIDE=nouveau NOUVEAU_BATCH_DRAWS=1 DRI_PRIME=pci-0000_01_00_0 LD_LIBRARY_PATH=$HOME/playground/mesa-aliveos-build/install/lib64 LIBGL_DRIVERS_PATH=$HOME/playground/mesa-aliveos-build/install/lib64/dri"`
 - **Cleanup:** always kill temporary `Xvfb` with `pkill -f '[X]vfb :99'` and restore P-state with `sudo nouveau-ctrl set auto` (`sudo` requires a password; pass via `GF108_PASS` env var when scripting).
+- **Keep the reclocking daemon running while measuring:** with `sudo nouveau-ctrl daemon stop` the `set 0f` pin is not enforced and scenes get much slower (`[effect2d]` `1.141 ms` → `2.252 ms`). If glmark2 starts segfaulting at `0x0` with **zero** scenes printed (crash at the first submission), restart it: `sudo nouveau-ctrl daemon start`.
 - **Debugging rule:** always print stdout + stderr (`2>&1`) when diagnosing failures; never loop retrying the same failing command with new temp filenames.
+- **Shader-codegen dumps:** `NAK_DEBUG=print` prints NIR + NAK IR (per opt pass) + compile stats (`Instruction count`, `Static cycle count`, GPRs/spills) per stage to stderr; full text — redirect stderr to a file and slice by `NIR for …` / `NAK IR` / `Stage:` line numbers (glmark2 stdout must stay un-buffered or a segfault discards it: use `stdbuf -oL`).
+- **glmark2-2023.01 crash rules (verified, both drivers):** a single `-b "scene:opt=val"` runs fine; **two `-b` entries where any one carries options segfault at `0x0`** (`-b clear -b "clear:duration=1"`, `-b clear -b "texture:use-vbo=true"`, either order — rc=`139`, crash before any banner/scene output). Two option-free entries (`-b clear -b texture`) and the global form `-b :duration=1` are fine. So a warm-up and an option-carrying scene cannot coexist in one process: option-run numbers below are cold-start contaminated, treat them as ballpark.
+- **glmark2 measurement method:** use `--data-path /usr/share/glmark2`; run one process per variant (`--data-path` is global, last one wins); pass scene options as separate tokens (`-b "scene:opt=val"`); scene option names come from `--list-scenes` (e.g. `effect2d:kernel=<matrix>`, not `kernels=5x5`). `--results fps:cpu` reports only `clock()` CPU time, so time blocked inside a kernel ioctl does NOT show up in `User/System`/`CpuBusy` — use `strace -e trace=ioctl` to count blocking ioctls per frame.
 - **Do NOT retry:** cross-draw `cbuf` `(addr, size)` caching or skipping `SELECT_CB0` on Zink (failed `vk_smoke` with `PAGE_NOT_PRESENT` at `0x0` and slowed draws).
 
 ---
@@ -52,22 +56,48 @@ GF108-specific, so it belongs upstream, not in `patches/`.
 
 ### 2. Investigate Real-World `glmark2-es2-drm` Perf Gaps & Desktop GL Crash (DONE baseline, ready to optimize)
 Full `glmark2-es2-drm --off-screen` (`1024×768` @ `0f`, `duration=2`) passed **33/33 scenes** on `Zink+NVK` with `0` new `dmesg` faults (score **`1195` vs `nvc0` batched `1646` = `72.6%`**). See `README.md` for full table & headless DRM methodology (`echo on > /sys/class/drm/card2-HDMI-A-2/status`, restored to `detect` on exit; `Xvfb` lacks `DRI3`).
-- **Top real-world gaps to profile & fix:**
-  1. `[loop] fragment-uniform=true`: `813` vs `1833 FPS` (**2.25× slower** — compare `NAK SM20` vs `nvc0` shader codegen/branching).
-  2. `[shadow]`: `627` vs `1295 FPS` (**2.07× slower**).
-  3. `[effect2d]` 5×5 / 3×3: `316 / 668` vs `533 / 1052 FPS` (**1.69× / 1.57× slower**).
-  4. `[texture]` / `[bump]` normals+height / simple quad scenes: **~1.46–1.55× slower** (fill/TEX/shader setup, not draw-call CPU).
+- **Top real-world gaps — attributed (`--data-path /usr/share/glmark2`, warm-up `-b clear` first, P-state `0f`, `--results fps:cpu`):** all GPU-side; CPU per-frame time is `0.09–0.32 ms` and `CpuBusy` `3–13%` on both drivers, so Zink/NVK descriptor + state upload is **not** the cause.
+
+  | scene | Zink+NVK frame | nvc0 frame | delta above `[clear]` | ratio of scene work |
+  |---|---|---|---|---|
+  | `[clear]` | `0.361 ms` | `0.234 ms` | — | `1.54×` (fixed per-frame cost) |
+  | `[texture]` | `0.713 ms` | `0.467 ms` | `+0.119 vs +0.233` | `1.51×` |
+  | `[shadow]` | `1.617 ms` | `0.786 ms` | `+0.607 vs +0.463` | `2.31×` |
+  | `[shadow]` texture-free fragment | `1.431 ms` | `0.697 ms` | `+0.607 vs +0.463` | `2.30×` |
+  | `[shadow]` one shadowmap fetch | `1.613 ms` | `0.785 ms` | same as above | branch costs **0**; the fetch costs `+0.186` vs nvc0 `+0.089` |
+  | `[effect2d]` identity kernel (9 taps) | `1.141 ms` | `0.672 ms` | identical to a single tap | tap count costs **0** on both |
+  | `[effect2d]` real 5×5 kernel | `5.647 ms` | `2.956 ms` | `+5.286 vs +2.722` | `1.94×` |
+
+  Findings:
+  - Frame times are **resolution-independent**: `512x384` gives byte-identical results to `1024x768` for `[clear]`, `[texture]`, `[shadow]`. These scenes are not fill-rate bound — the cost is per-frame command/pass processing.
+  - `shadow:use-vbo=true` changes nothing (`1.617` / `0.786`), so per-frame vertex upload is not the cause.
+  - The fragment shader itself is nearly irrelevant in `[shadow]`: removing the conditional costs nothing, and the shadowmap fetch is a small share. The `[shadow]` gap is the offscreen pass (FBO render + reuse as sampler), `~2.3×`.
+  - `strace -e trace=ioctl` over `duration=5`: Zink+NVK does exactly **1 `DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT` per frame** in `[clear]`, `[texture]` and `[shadow]` (27578 / 20808 / 16904 waits vs ~27.6k / 20.8k / 16.9k frames) — a blocking frame-end sync, ~`0.13 ms`, which alone accounts for the `[clear]` gap. Source sites (`src/gallium/drivers/zink`): `zink_screen_timeline_wait()` called from `zink_fence.c:216` (`zink_fence_flush`), `zink_context.c:4114` (`stall()`), `zink_context.c:4717` (`zink_wait_on_batch`), `4732` (`zink_check_batch_completion`, timeout 0).
+  - nvc0 instead issues `51536 GEM_PUSHBUF` + `33605 GEM_NEW`/`GEM_CLOSE` (~3.3 pushbuf + ~11 buffer create/close per frame) and never blocks on a syncobj — its frame sync is pipelined.
+  - So: `[clear]`-level gap = one blocking syncobj wait per frame (Zink+NVK side, invisible to `CpuBusy` because the ioctl blocks in kernel). The larger `[shadow]` gap is batch/pass serialization around the offscreen FBO, not shader codegen. `[effect2d]` 5×5 (`1.94×`) is the one genuinely shader/TEX-throughput-bound case; the default identity kernel costs nothing on either driver.
+  - `[effect2d]` 25-tap kernel is **not** a codegen problem: `NAK_DEBUG=print` on the expanded shader (`/tmp/gmsh_15tap/shaders/effect-2d-convolution.frag`, 25 `texture2D(Texture0, TextureCoord + vec2(dx,dy)*0.01)` fetches) gives `219` instrs, `1078` static cycles, `40` GPRs, `0` spills/fills — ~9 instrs per fetch, no blowup. So the `1.94×` there is texture-fetch throughput in hardware, nothing to fix in NAK.
+  - Render size **cannot** be varied in glmark2-2023.01: `--size 512x384` gives identical FPS to the default, `--size 1024x768` with `--off-screen` fails (rc=`1`), and `scene size=WxH` segfaults on both drivers at every size — scenes render to their own internal FBO. So "is `[effect2d]` fill-bound?" is not answerable with glmark2. To vary shader work instead, patch a shader file in a copied data dir (`cp -a /usr/share/glmark2/shaders/. <dir>/shaders/` + symlink `models`/`textures`) and run plain `-b effect2d`.
+  - **Next candidates:** (a) test whether Zink's per-frame `stall()`/`zink_fence_flush` wait can be deferred (frame-end sync only, no mid-frame batch stalls) — measurable as the timeline-wait count per frame; that is a **Gallium/Zink** change in `~/playground/mesa-aliveos`, outside this repo's NVK/NAK scope; (b) FBO→sampler reuse in Zink (`zink_resource_handle` / unordered-access resolve) for the `[shadow]`-class serialization, also Zink-side.
+- **Loop scene analysis (`NAK_DEBUG=print`, P-state `0f`):** the suite variant is `loop:vertex-steps=5:fragment-steps=5:fragment-uniform=true`; the scene defaults are `fragment-steps=1`/`vertex-steps=1`, so a bare `-b loop:fragment-uniform=true` runs the *same shader* with a trip count of 1 and measures ~`1270–1305 FPS` — it is **not** comparable to the suite's `813`. With `NAK_DEBUG=print` on the fragment shader:
+  - dynamic loop (`fragment-uniform=true`): `58` instrs, `770` static cycles, `40` GPRs, `0` spills.
+  - constant bound (`fragment-uniform=false`, unrolled by NIR): `44` instrs, `187` static cycles, same GPRs/spills.
+  - Per iteration the emitted code is `pcnt`, `prmt` (mediump `int16` loop counter sign-extend), `isetp.ge.i32` (dep delay `12`), `ssy`, predicated `bra`, `sync`, then the body (`fmul`/`f2f`/`fadd`/`iadd2`) and `cont` — i.e. **4 convergence-register ops per iteration** (`pcnt`/`ssy`/`sync`/`brk`) that the unrolled form has none of.
+  - So NVK's dynamic loop costs `1.83×` its own unrolled loop ( `813` vs `1492`) while `nvc0`'s costs `1.19×` (`1834` vs `2184`). The headline `2.25×` is `~1.46×` general Zink+NVK overhead (item 4) × `~1.25×` extra dynamic-loop cost.
+  - `opt_crs` already drops `ssy`/`pbk`/`pcnt` whose label has no waiter; here `sync L3` is a real waiter, so the CR chain is required by the CFG shape. A real fix needs a loop-shape transform (single-block predicated loop, no `ssy`/`sync`) in NAK — not a peephole. The `int16` counter `prmt` is already copy-propagated to one op per iteration.
 - **Bugs discovered:**
-  - `glmark2-drm` (Desktop GL) **segfaults on `Zink+NVK`** right after `Best EGLConfig ID: 0x24` (`nvc0` batched passes with `796 FPS`).
+  - ~~`glmark2` segfaults on `-b loop:fragment-steps=5`~~ was a **bash quoting artifact in scripts**: `"$b"` passed `-b shadow` as one argv token (`-bshadow`), and glmark2 segfaults at `0x0` on an unparseable `-b` argument instead of erroring. Scene options DO work when passed as separate tokens (`-b "shadow:use-vbo=true"`, `-b "effect2d:kernel=0.04,...;..."` both ran fine).
+  - Without `--data-path`, glmark2 resolves assets from a relative default (`data/`) that does not exist here: `[texture]` segfaults in a script run from `$HOME`, and scenes that load textures measure lower (`[texture]` `923` without vs `1403` with `--data-path /usr/share/glmark2`). **Always pass `--data-path /usr/share/glmark2`.**
+  - ~~Desktop GL crashes on `Zink+NVK`~~ was a **version mismatch**, not a driver bug. With the repo's env recipe (`scripts/gf108-try.sh:15`: `VK_DRIVER_FILES=~/playground/nvk-fermi-build/nouveau_icd_abs.json` + `MESA_LOADER_DRIVER_OVERRIDE=zink` + `LD_LIBRARY_PATH`/`LIBGL_DRIVERS_PATH` from `~/playground/mesa-aliveos-build/install/lib64`) `glmark2-drm` completes **33/33** scenes with **score `1194`** — byte-for-byte the ES2 score — and `nvc0` batched is `1645` (also identical to ES2), `0` faults. So desktop GL is not a separate axis. The crash (rc=`139`) reproduces when **system Mesa 26.2.8's Zink** talks to the NVK built from `mesa-26.3.2`; under gdb the whole backtrace is inside the glmark2 binary (`info symbol` → no symbols, no scene output), i.e. glmark2 dereferences a config/visual that the mismatched pair did not provide.
+  - `/usr/lib64/liblavapipe_nvk.so` and `/usr/share/vulkan/icd.d/lavapipe_nvk_icd.x86_64.json` no longer exist on the test host (installed `Mesa-26.2.8`). A preloaded shim that is missing is **silently ignored by ld.so** and the run falls back to llvmpipe — always confirm `GL_RENDERER` / `deviceName` in the output; use the build-tree paths above instead.
   - `glmark2-es2-drm --validate --off-screen` segfaults at `0x0` on **both** `nvc0` and `Zink+NVK` (`glmark2-2023.01` DRM validate bug).
 
 ### 3. `NAK SM20` Improvements & Test Coverage
-- Optimize 64-bit shuffle lowering on Fermi (`build_sm20_shuffle_scalar()` in NAK `sm20.rs`).
+- ~~Optimize 64-bit shuffle lowering on Fermi (`build_sm20_shuffle_scalar()` in NAK `sm20.rs`)~~ **stale — no such function exists.** The real path is `impl SM20Op for OpShfl` (`nak/sm20.rs:1611`, `SM20Unit::Mem` op `0x22`, op field `55..57` = `Idx/Up/Down/Bfly`) fed by `nir_intrinsic_shuffle{,_down,_up,_xor}` (`nak/from_nir.rs:3711-3742`), which asserts a 32-bit scalar src and dst. NVK requests `nir_lower_subgroup_shuffle64` (`nak/api.rs:158` inverts nearly all `lower_int64_options`, then `OPT(nir, nir_lower_int64)` at `nak_nir.c:1814`) while advertising `.shaderInt64 = true` (`nvk_physical_device.c:395`), so 64-bit shuffles never reach NAK: there is nothing here to optimize. Only the test coverage below is open.
 - Expand `scripts/tests/gf108_regress.c` with targeted cases for:
-  - SM20 `c[1]` literal promotion edge cases (`0031`).
-  - Meta save/restore invalidation across compute + gfx (`0034`).
+  - ~~SM20 `c[1]` literal promotion edge cases (`0031`).~~ (covered by `lit_promotion`)
+  - Meta save/restore invalidation across compute + gfx (`0034`). (gfx blit covered by `meta_blit_state`)
   - Any failing `glmark2` scene repros reduced to small Vulkan tests.
 
 ### 4. Low-Priority / Skip
 - **Skip NVK descriptor micro-optimization (`0039`):** after `0036`–`0038`, `Zink+NVK` is within `~1.5–3%` of `nvc0` batched (peak runs match/beat `nvc0`). Remaining `perf` overhead is mainly Gallium/Zink (`_mesa_flush_vertices_for_uniforms`, `zink_draw`, `_mesa_uniform`, `st_upload_constants`, `zink_set_constant_buffer_lazy`); `write_from_template` (`1.23%`) and `write_ubo_desc` (`1.21%`) are `<1%` diminishing returns.
-- **Housekeeping:** done — pushed `main` (`2a80dce`) to `origin/main`. Remaining: decide whether to keep/remove `patches/experiments/` and whether to commit `TODO.md` (currently untracked).
+- **Housekeeping:** `patches/experiments/` intentionally untracked. Remote repo copy still at `45c91dd` (dirty with copied files).
