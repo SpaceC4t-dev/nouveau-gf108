@@ -75,6 +75,67 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
 | `PUSH_16_load_rotating` | `24.28 ms` | `9.15 ms` | `9.51 ms` (`525,896/s`) | **2.55×** |
 | `SET_1_load_static` | `6.16 ms` | `6.00 ms` | `6.16 ms` (`812,252/s`) | **1.00×** |
 
+### Real-World Validation: `glmark2-es2-drm` (`1024×768` @ `0f`, `duration=2`)
+
+All **33/33 scenes passed** on `Zink+NVK` (`0038`) with **`0` new `dmesg` faults**, revealing a much larger shader/fillrate gap than synthetic small-draw CPU benches:
+
+- **Overall Score:** `Zink+NVK` **`1195`** vs `nvc0` batched (`NOUVEAU_BATCH_DRAWS=1`) **`1646`** (**`72.6%`** of `nvc0`).
+
+| Scene | `Zink+NVK` | `nvc0` batched | Ratio (`nvc0 / zink`) |
+| :--- | :---: | :---: | :---: |
+| `[build]` use-vbo=false / true | `1964 / 2099 FPS` | `2315 / 2804 FPS` | `1.18× / 1.34×` |
+| `[texture]` nearest / linear / mipmap | `1383 / 1371 / 1410 FPS` | `2114 / 2079 / 2189 FPS` | **`1.53–1.55×`** |
+| `[shading]` gouraud / blinn / phong / cel | `1619 / 1610 / 1585 / 1591 FPS` | `1961 / 1961 / 1951 / 1931 FPS` | `1.21–1.23×` |
+| `[bump]` high-poly / normals / height | `1265 / 1791 / 1544 FPS` | `1285 / 2768 / 2369 FPS` | `1.02× / 1.55× / 1.53×` |
+| `[effect2d]` 3×3 / 5×5 kernel | `668 / 316 FPS` | `1052 / 533 FPS` | **`1.57× / 1.69×`** |
+| `[pulsar]` default | `1221 FPS` | `1876 FPS` | `1.54×` |
+| `[desktop]` blur / shadow | `240 / 469 FPS` | `347 / 567 FPS` | `1.45× / 1.21×` |
+| `[buffer]` map / subdata (non-interleaved) | `1156 / 1159 FPS` | `1077 / 1106 FPS` | **`0.93–0.95×` (Zink faster)** |
+| `[buffer]` map (interleaved) | `1149 FPS` | `1256 FPS` | `1.09×` |
+| `[ideas]` | `1397 FPS` | `1825 FPS` | `1.31×` |
+| `[jellyfish]` | `597 FPS` | `662 FPS` | `1.11×` |
+| `[terrain]` | `67 FPS` (`15.03 ms`) | `85 FPS` (`11.81 ms`) | `1.27×` |
+| `[shadow]` | `627 FPS` (`1.60 ms`) | `1295 FPS` (`0.77 ms`) | **`2.07×`** |
+| `[refract]` | `112 FPS` (`8.95 ms`) | `134 FPS` (`7.49 ms`) | `1.20×` |
+| `[conditionals]` (0/0, 5/0, 0/5) | `1491 / 1414 / 1492 FPS` | `2200 / 2078 / 2200 FPS` | `1.47×` |
+| `[function]` low / medium | `1492 / 1398 FPS` | `2179 / 1964 FPS` | `1.46× / 1.40×` |
+| `[loop]` false / uniform=false / **uniform=true** | `1492 / 1493 /` **`813 FPS`** | `2185 / 2186 /` **`1833 FPS`** | `1.46× / 1.46× /` **`2.25×`** |
+
+### Real-World Bugs Found
+1. **`glmark2-drm` (Desktop GL) segfaults on `Zink+NVK`** right after `Best EGLConfig ID: 0x24` (`nvc0` batched passes with `796 FPS` on `build`).
+2. **`glmark2-es2-drm --validate --off-screen` segfaults at `0x0` on both `nvc0` and `Zink+NVK`** (bug in `glmark2-2023.01` DRM validate mode).
+3. **`vulkaninfo --summary` exits `RC=1` on NVK** with `vkGetPhysicalDeviceDisplayPropertiesKHR` and `vkGetPhysicalDeviceDisplayPlanePropertiesKHR` failing with `ERROR_OUT_OF_HOST_MEMORY` (plus `No DRI3 support detected` under `Xvfb`).
+
+## Testing Methodology (Headless GF108)
+
+- **DRM nodes:** `/dev/dri/renderD129` (`card2`) is GF108 (`10de:0f02`, `nouveau`); `/dev/dri/renderD128` (`card1`) is Intel Haswell (`8086:0412`, `i915`). Always select GF108 explicitly.
+- **Why `Xvfb` doesn't work for hardware GL:** `Xvfb` lacks `DRI3`, so GLX/EGL (`glmark2`, `glmark2-es2`, `glxinfo`) fail with `DRI3 not available` / `failed to create dri2 screen` on both `Zink+NVK` and `nvc0`.
+- **Headless `glmark2-es2-drm` / `glmark2-drm` recipe:**
+  `glmark2-drm` requires a connected DRM connector even with `--off-screen`. On a headless machine, temporarily force the GF108 HDMI connector `on`, pin P-state `0f`, run with a `timeout`, check the `dmesg` fault delta, and **always restore both in a `trap EXIT` handler**:
+  ```bash
+  # Always run via bash -s (avoid pkill -f matching its own SSH shell line)
+  restore() {
+    sudo sh -c 'echo detect > /sys/class/drm/card2-HDMI-A-2/status' >/dev/null 2>&1 || true
+    sudo nouveau-ctrl set auto >/dev/null 2>&1 || true
+  }
+  trap restore EXIT
+
+  sudo sh -c 'echo on > /sys/class/drm/card2-HDMI-A-2/status'
+  sudo nouveau-ctrl set 0f >/dev/null
+  MARK=$(sudo dmesg | wc -l)
+
+  VK_ENV="VK_DRIVER_FILES=$HOME/playground/nvk-fermi-build/nouveau_icd_abs.json"
+  ZINK_BASE="$VK_ENV MESA_LOADER_DRIVER_OVERRIDE=zink LD_LIBRARY_PATH=$HOME/playground/mesa-aliveos-build/install/lib64 LIBGL_DRIVERS_PATH=$HOME/playground/mesa-aliveos-build/install/lib64/dri"
+  NVC0_BASE="MESA_LOADER_DRIVER_OVERRIDE=nouveau NOUVEAU_BATCH_DRAWS=1 LD_LIBRARY_PATH=$HOME/playground/mesa-aliveos-build/install/lib64 LIBGL_DRIVERS_PATH=$HOME/playground/mesa-aliveos-build/install/lib64/dri"
+
+  timeout 240 env $ZINK_BASE glmark2-es2-drm --winsys-options drm-device=/dev/dri/card2 --off-screen -b :duration=2
+  timeout 240 env $NVC0_BASE glmark2-es2-drm --winsys-options drm-device=/dev/dri/card2 --off-screen -b :duration=2
+
+  sudo dmesg | tail -n +$((MARK + 1)) | grep -iE 'nouveau|pgraph|illegal|data_error|pt_not_present|page_not_present|fault|segfault|trap' | grep -viE 'NVRM:|DDR3:' || echo "dmesg: 0 new fault lines"
+  ```
+- **Driver patch gate:** `./scripts/gf108-try.sh --patch patches/<file.patch> [--perf]` (dry-run, compile/install, `vk_smoke`, `bench_compute_dispatch`, `gf108_regress`, `3×200k` Zink+NVK vs `nvc0` batched @ `0f`, `dmesg` delta, auto-revert on failure).
+- **Important gotcha:** verify `GL_RENDERER` in stdout (`zink Vulkan 1.2(GeForce GT 730 (NVK GF108) (MESA_NVK))` vs `NVC1`) so runs never silently fall back to `i915`/`llvmpipe`. Avoid `glmark2-es2-drm --validate` until the `glmark2-2023.01` `0x0` segfault is bypassed.
+
 ## Layout
 
 - `patches/` — GF108 NVK/winsys patches (`0023`–`0038`) and `scripts/` benchmark/regression tooling (`gf108-try.sh`, `gf108_regress.c`, `nv-mthd.py`, `watch-agent.sh`, `bench-perf.sh`)
