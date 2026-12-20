@@ -1,0 +1,29 @@
+From: GF108 Bring-up <nouveau-gf108@local>
+Subject: [PATCH] nouveau/nvk: enable KMD-reported compression on Fermi
+
+Our nouveau-dkms kernel advertises NOUVEAU_GETPARAM_COMPRESSION=1 and
+NOUVEAU_GETPARAM_COMP_PAGE_SHIFT=17 (128 KiB) on GF108, and Gallium
+nvc0 already uses the same 0xd8 (C32_2C) kind for 32bpp color buffers.
+Allow nvkmd_nouveau_pdev to enable has_compression starting at FERMI_A
+when the kernel explicitly reports NOUVEAU_GETPARAM_COMPRESSION.
+
+diff --git a/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_pdev.c b/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_pdev.c
+--- a/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_pdev.c
++++ b/src/nouveau/vulkan/nvkmd/nouveau/nvkmd_nouveau_pdev.c
+@@ -18,6 +18,7 @@
+ #include "clc597.h"
+ #include "clc697.h"
+ #include "clb097.h"
++#include "cl9097.h"
+ 
+ static bool
+ drm_device_is_nouveau(const char *path)
+@@ -104,7 +105,7 @@
+       .has_map_fixed = true,
+       .has_overmap = true,
+       .has_compression = (ws_dev->has_nvk_compression &&
+-                          ws_dev->info.cls_eng3d >= MAXWELL_A) ||
++                          ws_dev->info.cls_eng3d >= FERMI_A) ||
+                          (ws_dev->nouveau_version >= 0x01000403 &&
+                           ws_dev->info.cls_eng3d >= TURING_A) ||
+                          (ws_dev->nouveau_version >= 0x01000402 &&

@@ -54,8 +54,25 @@ Optional upstream one-liner if ever wanted: return `VK_SUCCESS` with `*pProperty
 `VK_ERROR_OUT_OF_HOST_MEMORY` when the fd is not DRM master, so `vulkaninfo` degrades instead of aborting. Not
 GF108-specific, so it belongs upstream, not in `patches/`.
 
-### 2. Investigate Real-World `glmark2-es2-drm` Perf Gaps & Desktop GL Crash (DONE baseline, ready to optimize)
-Full `glmark2-es2-drm --off-screen` (`1024×768` @ `0f`, `duration=2`) passed **33/33 scenes** on `Zink+NVK` with `0` new `dmesg` faults (score **`1195` vs `nvc0` batched `1646` = `72.6%`**). See `README.md` for full table & headless DRM methodology (`echo on > /sys/class/drm/card2-HDMI-A-2/status`, restored to `detect` on exit; `Xvfb` lacks `DRI3`).
+### 2. Investigate Real-World `glmark2-es2-drm` Perf Gaps & Desktop GL Crash (FIXED: `1195` → `1562`, `94.9%` of `nvc0`)
+- **Corrected earlier `SYNCOBJ_TIMELINE_WAIT` hypothesis:** gdb backtrace shows `glmark2-es2-drm --off-screen` itself calls `eglClientWaitSync(..., EGL_FOREVER_KHR)` at the end of every frame (`dri2_client_wait_sync` → `fence_finish` → `zink_fence_finish` → `zink_screen_timeline_wait`). It is **not** a mid-frame Zink stall.
+- **Root cause #1 — Fermi compression disabled in NVK (`0039`):**
+  - A/B on `nvc0` (`NVC0_NO_COMPRESSION=1` vs default, P-state `0f`):
+    - `[clear]`: `0.234 ms` (`4270 FPS`) compressed vs `0.358 ms` (`2791 FPS`) uncompressed (vs `Zink+NVK 0038`: `0.361 ms` / `2772 FPS`).
+    - `[texture]`: `0.452 ms` (`2214 FPS`) compressed vs `0.660 ms` (`1516 FPS`) uncompressed (vs `Zink+NVK 0038`: `0.700 ms` / `1429 FPS`).
+    - `[shadow]`: `0.780 ms` (`1283 FPS`) compressed vs `1.586 ms` (`631 FPS`) uncompressed (vs `Zink+NVK 0038`: `1.614 ms` / `620 FPS`).
+  - `nouveau-dkms` already returns `NOUVEAU_GETPARAM_COMPRESSION = 1` and `NOUVEAU_GETPARAM_COMP_PAGE_SHIFT = 17` (`128 KiB`) on GF108, **but** `nvkmd_nouveau_pdev.c:106-107` gated `.has_compression` on `ws_dev->info.cls_eng3d >= MAXWELL_A`.
+  - **Patch `0039`** (`patches/0039-nouveau-nvk-fermi-enable-compression.patch`) lowers that guard to `FERMI_A`. All gates passed (`vk_smoke`, `bench_compute_dispatch`, `gf108_regress`, `200k` draws `592–604k/s`, `200` fullscreen blended quads `26.24 ms` vs `nvc0` `26.32 ms`, `0` new `dmesg` faults).
+- **Root cause #2 — `nouveau-dkms` comptag leak on compressed `UVMM` maps (`dkms 0051`, FIXED):**
+  - `/usr/src/nouveau-dkms-3.1.1/nvkm/subdev/mmu/uvmm.c:406` sets `.no_comp = false` on a **stack-local** `struct nvkm_vma vma` and calls `nvkm_memory_map()` (line 430); `vma.tags` was dropped without `nvkm_memory_tags_put()`, exhausting `fb->tags.mm` so **both `NVK` and `nvc0`** silently fell back to uncompressed.
+  - **Fix applied on `gf108`:** `~/playground/nouveau-dkms/patches/0051-drm-nouveau-free-vram-comptags-on-dtor.patch` (added to `patches/series`, built/signed/installed via DKMS, reloaded live) releases any remaining `memory->tags` in `nvkm_vram_dtor()` (`nvkm/subdev/fb/ram.c`).
+- **Verified full 33-scene `glmark2-es2-drm --off-screen` (`1024×768` @ `0f`, `duration=2`) with `0039` + `dkms 0051`:**
+  - **Overall score: `1562`** (up from `1195`, **`+30.7%`**, now **`94.9%`** of `nvc0` batched `1646`), **`0` new `dmesg` faults**.
+  - Post-suite leak check stayed at full compressed speed on **both** drivers: `Zink+NVK` `[clear]` `4232` / `[texture]` `1978` / `[shadow]` `1187 FPS`; `nvc0` `[clear]` `4278` / `[texture]` `2208` / `[shadow]` `1279 FPS`.
+  - Beats `nvc0` on `[build]` (`2660/2974` vs `2315/2804`), `[shading]` (`1983–2068` vs `1931–1961`), `[bump] high-poly` (`1485` vs `1285`), `[pulsar]` (`1879` vs `1876`), and `[buffer]` (`1237/1203/1371` vs `1077/1106/1256`).
+  - Remaining gaps vs `nvc0` (pure shader/TEX codegen): `[loop] uniform=true` (`906` vs `1833`, dynamic loop CR ops in NAK), `[effect2d]` (`786/338` vs `1052/533`), `[conditionals] 5/0` (`1714` vs `2078`), `[function] medium` (`1692` vs `1964`).
+  - Headless DRM note: pass `--winsys-options drm-device=/dev/dri/cardX` (device minor may change after `modprobe` reload) and wait `sleep 1.5` after `echo on > status` + `nouveau-ctrl set 0f` to avoid `glmark2-2023.01` dereferencing a NULL `drmModeGetCrtc()` at `0x87185`.
+- **Previous baseline (`0038`, uncompressed, for reference):** Full `glmark2-es2-drm --off-screen` (`1024×768` @ `0f`, `duration=2`) passed **33/33 scenes** (`1195` vs `nvc0` batched `1646` = `72.6%`). See `README.md` for full table & headless DRM methodology.
 - **Top real-world gaps — attributed (`--data-path /usr/share/glmark2`, warm-up `-b clear` first, P-state `0f`, `--results fps:cpu`):** all GPU-side; CPU per-frame time is `0.09–0.32 ms` and `CpuBusy` `3–13%` on both drivers, so Zink/NVK descriptor + state upload is **not** the cause.
 
   | scene | Zink+NVK frame | nvc0 frame | delta above `[clear]` | ratio of scene work |
