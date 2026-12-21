@@ -55,6 +55,10 @@ Full open-source OpenGL + experimental Vulkan 1.2 stack for **NVIDIA Fermi GF108
    Adds two bit-exact IEEE 754 rules to `nak_nir_algebraic.py` (`is_used_once`-guarded) hoisting `bcsel` out of `x - floor(x)` (`ffract`) and common-factor `fmul`, avoiding evaluating both arms when a branch lowers to select. `cond_5`: `48` → `38` instrs (`451` → `351` static cycles), **`0.415` → `0.308 ms`** (`-25.8%`, beating `nvc0` `0.362 ms`), `[conditionals] 5/0` `1716` → **`1933 FPS`** (`+12.6%`), and `glmark2-es2-drm` hit **`1605`**, `0` faults.
 23. **`0045-nouveau-nak-sm20-tex-pipelining.patch`**
    Splits read-only texture ops into `SideEffect::Tex` (reorderable with other `Tex` ops, strictly ordered wrt `SideEffect::Memory` writes/atomics/barriers), raises SM20 texture `estimate_variable_latency` from `32` → `128`, skips inserting Kepler's dead `nop (delay=2)` after texture ops on SM20 (keeping it after `Op::Exit` / `Op::MemBar` — removing `Exit`'s `nop` regressed `[loop] uniform=true` `1599` → `1457`), and encodes `.t` mode (`0x1`) instead of `.p` (`0x2`) in `sm20.rs` when the next instruction is an independent texture op. `[effect2d]` jumped `786 / 339` → **`1004 / 422 FPS`** (`+27.7% / +24.5%`), `[desktop] blur` `301 FPS`, `200k` draws peaked **`313.95 ms` (`637.0k draws/s`)**, quads **`26.28 ms`**, and `glmark2-es2-drm` hit **`1609`** (`97.8%` of `nvc0` `1646`), `0` faults.
+24. **`0046-nouveau-nvk-fermi-lower-image-size.patch`**
+   Lowers Fermi (`cls_eng3d < KEPLER_A`) `nir_intrinsic_image_deref_size` and `nir_intrinsic_image_deref_samples` directly from `fermi_su` descriptor metadata in `nvk_nir_lower_descriptors.c` (storing `nil_view.array_len << 12` in unused `fermi_su.z_tiling` for non-3D images and setting `array_stride_256B`/`z_tiling` for linear 3D in `nvk_image_view.c`). Fixes a Blender 5.3 startup NAK panic in `vk_backbuffer_blit_gamma22_compute` where `image_deref_size` fell through to bindless `OpTxq` (`assert!(e.sm.sm() >= 30)` at `sm20.rs:1924`). Passed `gf108-try.sh --no-bench` (`vk_smoke`, `bench_compute_dispatch`, `gf108_regress`, `0` faults).
+25. **`0047-nouveau-nak-sm20-sph-does-load-or-store.patch`**
+   Sets `SPHV3_T1_DOES_LOAD_OR_STORE` (bit 26 of `HDR0`) in `nak/sph.rs` when `(sm.is_fermi() || sm.is_kepler()) && slm_size > 0` (previously Kepler-only; matches `nvc0_program.c:718-723`). Fixes `ILLEGAL_SPH_INSTR_COMBO` traps triggered by Blender 5.3 UI shaders using local memory (`gpu_shader_text_fragment` `SLM=68`, `gpu_shader_2D_widget_base_vertex` `SLM=32`). Passed `gf108-try.sh --no-bench` (`vk_smoke`, `bench_compute_dispatch`, `gf108_regress`, `0` faults).
 
 ## Measured Performance (`GeForce GT 730` GF108 @ `0f`: `699 / 1399 / 535 MHz`)
 
@@ -154,7 +158,7 @@ All **33/33 scenes passed** on `Zink+NVK` with **`0` new `dmesg` faults**. After
 
 ## Layout
 
-- `patches/` — GF108 NVK/NAK/winsys patches (`0023`–`0045`), `patches/dkms/` (`0051` comptag leak fix mirror), and `scripts/` benchmark/regression tooling (`gf108-try.sh`, `gf108_regress.c`, `nv-mthd.py`, `watch-agent.sh`, `bench-perf.sh`)
+- `patches/` — GF108 NVK/NAK/winsys patches (`0023`–`0047`), `patches/dkms/` (`0051` comptag leak fix mirror), and `scripts/` benchmark/regression tooling (`gf108-try.sh`, `gf108_regress.c`, `nv-mthd.py`, `watch-agent.sh`, `bench-perf.sh`)
 - `configs/modprobe.d/` — openSUSE overrides enabling `nouveau` + `NvFermiMemReclock=true` while keeping `nvidia` blacklisted
 - `scripts/install-kernel.sh` — installs `nouveau-dkms`, `nouveau-utils`, `modprobe.d` configs, and enables `nouveau-dynclockd.service`
 - `scripts/build-nvk.sh` — builds isolated `libvulkan_nouveau.so` (`install/nvk/nouveau_icd_abs.json`)

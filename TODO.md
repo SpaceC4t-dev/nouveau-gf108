@@ -4,7 +4,7 @@
 - **Hardware:** NVIDIA Fermi **GF108** (`GeForce GT 730`, `10de:0f02`) on remote host `ssh gf108` (`user@192.168.1.104`, passwordless key auth via `~/.ssh/config`).
 - **DRM nodes:** `/dev/dri/renderD129` = GF108 (`10de:0f02`, `nouveau`); `/dev/dri/renderD128` = Intel Haswell (`8086:0412`, `i915`).
 - **Remote paths:**
-  - `~/playground/nvk-fermi-build/mesa-26.3.2/` — **patched through `0045`** (`build/`, `install/`, `nouveau_icd_abs.json`). Local `work/nvk/mesa-26.3.2/` (if present) is unpatched vanilla Mesa `26.3.2` — always diff against remote.
+  - `~/playground/nvk-fermi-build/mesa-26.3.2/` — **patched through `0047`** (`build/`, `install/`, `nouveau_icd_abs.json`). System-wide `/usr/local/lib64/libvulkan_nouveau.so` is still an older `Dec 15` build — always pass `VK_DRIVER_FILES=~/playground/nvk-fermi-build/nouveau_icd_abs.json`. Local `work/nvk/mesa-26.3.2/` (if present) is unpatched vanilla Mesa `26.3.2` — always diff against remote.
   - `~/playground/mesa-aliveos-build/install/` — Gallium `nvc0` (`NOUVEAU_BATCH_DRAWS=1`) + `zink`.
   - `~/playground/vulkan-nouveau-aliveos/testing/` — `vk_smoke`, `bench_compute_dispatch`.
   - `~/playground/nouveau-gf108/` — synced to `origin/main` (was previously stale at `45c91dd`).
@@ -18,7 +18,12 @@
 - **Single GPU lock:** never run concurrent GPU tests on `gf108`.
 - **Verification gate:** `./scripts/gf108-try.sh --patch patches/<file.patch> [--perf]` (runs dry-run, compile/install, `vk_smoke`, `bench_compute_dispatch`, `gf108_regress`, `3x200k` bench, `dmesg` delta, auto-reverts on failure).
 - **Register lookup:** `./scripts/nv-mthd.py` (queries `cl{9097,a097,90c0,a0c0,9039,90b5}.h`).
-- **Installed on `gf108`:** `glmark2`, `glmark2-es2`, `glxgears`, `vkcube`, `vulkaninfo`, `ffmpeg`, `Xvfb`, `python3`. (Not installed: `mpv`, `weston`, `xvfb-run`, `glmark2-egl`; no active X11/Wayland.)
+- **Installed on `gf108`:** KDE Plasma 6 Wayland (`kde_plasma`, **no SDDM**: `multi-user.target` + `getty@tty1` autologin via `/etc/systemd/system/getty@tty1.service.d/autologin.conf` + `~/.profile` `exec /usr/bin/startplasma-wayland` on `XDG_VTNR=1`), real display connected on `card2-DVI-I-1` (`1920x1080`), Deskflow `1.27.0` client (`~/.config/Deskflow/Deskflow.conf` → Windows server `192.168.1.108:24800`, screen name `localhost.localdomain`, `firewalld` inactive), Steam + `Mesa-dri-nouveau-32bit` + `libdrm_nouveau2-32bit`, Blender `5.3` (`/usr/bin/blender-5.3`), `glmark2`, `glmark2-es2`, `glxgears`, `vkcube`, `vulkaninfo`, `ffmpeg`, `spectacle`, `Xvfb`, `python3`. (Also fixed `/etc/X11/xorg.conf.d/90-modeset.conf` by adding missing `Identifier "modesetting"`.)
+- **Steam / Proton notes (32-bit DX9):**
+  - Proton Experimental ships DXVK `v3.2.1` (requires Vulkan 1.3); both Haswell (`HD 4600`) and GF108 NVK are Vulkan 1.2, and no 32-bit NVK is built/installed yet.
+  - Installed `Mesa-dri-nouveau-32bit` + `libdrm_nouveau2-32bit` so `PROTON_USE_WINED3D=1 %command%` renders on GF108 `NVC1` OpenGL (`Crash Time II` / `BurningWheels.exe` initializes cleanly with `0` D3D/dmesg faults).
+  - For DXVK on Vulkan 1.2, use `Proton 7.0` (`DXVK 1.10.3`) or `Proton-Sarek` (plus a 32-bit NVK build if targeting GF108 instead of Intel Haswell).
+- **Stale build artifact gotcha (resolved):** `build/src/nouveau/vulkan/libnvk.a.p/nvk_cmd_draw.c.o` had gone stale and emitted invalid `0x100` to `0x10fc`/`0x1290` (`DATA_ERROR [INVALID_BITFIELD]` on every queue init). `touch nvk_cmd_draw.c && meson compile && meson install` restored `0x10` (`10fc_100=0, 1290_100=0`).
 - **Common env vars on `gf108`:**
   - `VK_ENV="VK_DRIVER_FILES=$HOME/playground/nvk-fermi-build/nouveau_icd_abs.json"`
   - `ZINK_BASE="$VK_ENV MESA_LOADER_DRIVER_OVERRIDE=zink LD_LIBRARY_PATH=$HOME/playground/mesa-aliveos-build/install/lib64 LIBGL_DRIVERS_PATH=$HOME/playground/mesa-aliveos-build/install/lib64/dri"`
@@ -128,3 +133,14 @@ GF108-specific, so it belongs upstream, not in `patches/`.
 ### 4. Low-Priority / Skip
 - **Skip NVK descriptor micro-optimization (`0039`):** after `0036`–`0038`, `Zink+NVK` is within `~1.5–3%` of `nvc0` batched (peak runs match/beat `nvc0`). Remaining `perf` overhead is mainly Gallium/Zink (`_mesa_flush_vertices_for_uniforms`, `zink_draw`, `_mesa_uniform`, `st_upload_constants`, `zink_set_constant_buffer_lazy`); `write_from_template` (`1.23%`) and `write_ubo_desc` (`1.21%`) are `<1%` diminishing returns.
 - **Housekeeping:** `patches/experiments/` intentionally untracked. Remote repo copy still at `45c91dd` (dirty with copied files).
+
+### 5. Blender 5.3 on NVK GF108 (in progress)
+- **Resolved:**
+  - **`0046`** (`patches/0046-nouveau-nvk-fermi-lower-image-size.patch`): lowers Fermi `image_deref_size` and `image_deref_samples` from `fermi_su` metadata (`z_tiling` stores `array_len << 12` for non-3D; linear 3D populates `array_stride_256B`/`z_tiling`). Fixed `vk_backbuffer_blit_gamma22_compute` panic (`assert!(e.sm.sm() >= 30)` in `sm20.rs:1924` `OpTxq::encode` with `TexRef::Bindless`). Gate passed (`0` faults).
+  - **`0047`** (`patches/0047-nouveau-nak-sm20-sph-does-load-or-store.patch`): sets `SPHV3_T1_DOES_LOAD_OR_STORE` (bit 26) for `(sm.is_fermi() || sm.is_kepler()) && slm_size > 0` in `nak/sph.rs`. Fixed `ILLEGAL_SPH_INSTR_COMBO` traps from `gpu_shader_text_fragment` (`SLM=68`) and `gpu_shader_2D_widget_base_vertex` (`SLM=32`). Gate passed (`0` faults).
+  - Rebuilt stale `nvk_cmd_draw.c.o` that caused `DATA_ERROR [INVALID_BITFIELD]` on `0x10fc`/`0x1290` (`data 00000100` → `00000010`).
+- **Open:**
+  - Blender `5.3` launches on NVK GF108 with `0` panics / `0` `DATA_ERROR` / `0` `ILLEGAL_SPH_INSTR_COMBO`, but shows a **black screen** and later hit **`blender-5.3: job timeout, channel 10 killed!`** (wedging `nv50_runl_wait` and crashing the desktop GUI).
+  - **Next step after reboot:** run standalone `RGBA16F` `imageSize` + `imageLoad` + `imageStore` (`LINEAR` and `OPTIMAL`) compute test *before* Blender to verify `fermi_su` `suld.b.b64.2d` / `sust.p.rgba.2d` on GF108 silicon, then isolate whether the hang/black screen is in `vk_backbuffer_blit_gamma22_compute`, compute culling (`draw_*_compute`), or P-state reclocking (`nouveau-ctrl set 0f`).
+  - Note: Blender `5.3 --gpu-backend opengl` on *system* Mesa `26.2.8` `nvc0` also failed with `EGL_BAD_MATCH` and `PAGE_NOT_PRESENT` READ at `0x0` (`OOR_ADDR`, channel 7 killed) — patched `mesa-aliveos` `nvc0` not yet tested.
+  - Also consider updating `/usr/local/lib64/libvulkan_nouveau.so` from the older `Dec 15` build once Blender stabilizes.

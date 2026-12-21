@@ -1,0 +1,132 @@
+--- a/src/nouveau/vulkan/nvk_image_view.c
++++ b/src/nouveau/vulkan/nvk_image_view.c
+@@ -240,17 +240,24 @@ nvk_image_view_init(struct nvk_image_view *view,
+             uint32_t array_stride_256B = (uint32_t)(nil_image.array_stride_B >> 8);
+             uint32_t z_tiling = 0;
+ 
+-            if (nil_image.dim == NIL_IMAGE_DIM_3D && is_tiled) {
++            if (nil_image.dim == NIL_IMAGE_DIM_3D) {
+                uint32_t d = u_minify(nil_image.extent_px.depth, nil_view.base_level);
+-               uint32_t el_size_B = util_format_get_blocksize(nil_view.format.p_format);
+-               uint32_t shift_x_px = 6 + lvl->tiling.x_log2 - util_logbase2(el_size_B);
+-               uint32_t shift_y_px = 3 + lvl->tiling.y_log2;
+-               uint32_t z_log2 = lvl->tiling.z_log2;
+-
+-               su_w = align(w, 1u << shift_x_px) << z_log2;
+-               su_h = (align(h, 1u << shift_y_px) * align(d, 1u << z_log2)) >> z_log2;
+                array_stride_256B = w | (h << 16);
+-               z_tiling = shift_x_px | (shift_y_px << 4) | (z_log2 << 8) | (d << 12);
++               z_tiling = d << 12;
++
++               if (is_tiled) {
++                  uint32_t el_size_B = util_format_get_blocksize(nil_view.format.p_format);
++                  uint32_t shift_x_px = 6 + lvl->tiling.x_log2 - util_logbase2(el_size_B);
++                  uint32_t shift_y_px = 3 + lvl->tiling.y_log2;
++                  uint32_t z_log2 = lvl->tiling.z_log2;
++
++                  su_w = align(w, 1u << shift_x_px) << z_log2;
++                  su_h = (align(h, 1u << shift_y_px) * align(d, 1u << z_log2)) >> z_log2;
++                  z_tiling |= shift_x_px | (shift_y_px << 4) | (z_log2 << 8);
++               }
++            } else {
++               /* Store array layer count for Fermi imageSize lowering. */
++               z_tiling = (uint32_t)nil_view.array_len << 12;
+             }
+ 
+             view->planes[view_plane].storage.desc.fermi_su = (struct nvk_fermi_su_descriptor) {
+--- a/src/nouveau/vulkan/nvk_nir_lower_descriptors.c
++++ b/src/nouveau/vulkan/nvk_nir_lower_descriptors.c
+@@ -1161,6 +1161,93 @@ lower_image_intrin(nir_builder *b, nir_intrinsic_instr *intrin,
+ 
+    b->cursor = nir_before_instr(&intrin->instr);
+ 
++   if (ctx->dev_info->cls_eng3d < KEPLER_A &&
++       intrin->intrinsic == nir_intrinsic_image_deref_size) {
++      enum glsl_sampler_dim dim = nir_intrinsic_image_dim(intrin);
++      bool is_array = nir_intrinsic_image_array(intrin);
++      unsigned num_comps = intrin->def.num_components;
++      nir_def *comps[4] = { NULL, NULL, NULL, NULL };
++
++      if (dim == GLSL_SAMPLER_DIM_3D) {
++         nir_def *wh = load_resource_deref_desc(
++            b, 1, 32, deref,
++            offsetof(struct nvk_kepler_storage_image_descriptor,
++                     fermi_su.array_stride_256B),
++            ctx);
++         nir_def *zt = load_resource_deref_desc(
++            b, 1, 32, deref,
++            offsetof(struct nvk_kepler_storage_image_descriptor,
++                     fermi_su.z_tiling),
++            ctx);
++         comps[0] = nir_iand_imm(b, wh, 0xffff);
++         comps[1] = nir_ushr_imm(b, wh, 16);
++         comps[2] = nir_iand_imm(b, nir_ushr_imm(b, zt, 12), 0xfff);
++      } else {
++         nir_def *w = load_resource_deref_desc(
++            b, 1, 32, deref,
++            offsetof(struct nvk_kepler_storage_image_descriptor,
++                     fermi_su.width),
++            ctx);
++         comps[0] = w;
++
++         if (dim == GLSL_SAMPLER_DIM_1D || dim == GLSL_SAMPLER_DIM_BUF) {
++            if (is_array) {
++               nir_def *zt = load_resource_deref_desc(
++                  b, 1, 32, deref,
++                  offsetof(struct nvk_kepler_storage_image_descriptor,
++                           fermi_su.z_tiling),
++                  ctx);
++               comps[1] = nir_ushr_imm(b, zt, 12);
++            }
++         } else {
++            nir_def *h = load_resource_deref_desc(
++               b, 1, 32, deref,
++               offsetof(struct nvk_kepler_storage_image_descriptor,
++                        fermi_su.height),
++               ctx);
++            comps[1] = nir_iand_imm(b, h, 0xfffff);
++
++            if (is_array) {
++               nir_def *zt = load_resource_deref_desc(
++                  b, 1, 32, deref,
++                  offsetof(struct nvk_kepler_storage_image_descriptor,
++                           fermi_su.z_tiling),
++                  ctx);
++               nir_def *layers = nir_ushr_imm(b, zt, 12);
++               if (dim == GLSL_SAMPLER_DIM_CUBE)
++                  layers = nir_udiv_imm(b, layers, 6);
++               comps[2] = layers;
++            }
++         }
++      }
++
++      for (unsigned i = 0; i < num_comps; i++) {
++         if (comps[i] == NULL)
++            comps[i] = nir_imm_int(b, 0);
++      }
++
++      nir_def_replace(&intrin->def, nir_vec(b, comps, num_comps));
++      return true;
++   }
++
++   if (ctx->dev_info->cls_eng3d < KEPLER_A &&
++       intrin->intrinsic == nir_intrinsic_image_deref_samples) {
++      nir_def *addr_hi = load_resource_deref_desc(
++         b, 1, 32, deref,
++         offsetof(struct nvk_kepler_storage_image_descriptor,
++                  fermi_su.addr_hi),
++         ctx);
++      nir_def *addr_lo = load_resource_deref_desc(
++         b, 1, 32, deref,
++         offsetof(struct nvk_kepler_storage_image_descriptor,
++                  fermi_su.addr_lo),
++         ctx);
++      nir_def *is_null = nir_ieq_imm(b, nir_ior(b, addr_hi, addr_lo), 0);
++      nir_def_replace(&intrin->def,
++                      nir_bcsel(b, is_null, nir_imm_int(b, 0), nir_imm_int(b, 1)));
++      return true;
++   }
++
+    if (ctx->dev_info->cls_eng3d < KEPLER_A && ctx->bound_su_map != NULL &&
+        (intrin->intrinsic == nir_intrinsic_image_deref_load ||
+         intrin->intrinsic == nir_intrinsic_image_deref_store ||
