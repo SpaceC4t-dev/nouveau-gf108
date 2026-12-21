@@ -134,13 +134,30 @@ GF108-specific, so it belongs upstream, not in `patches/`.
 - **Skip NVK descriptor micro-optimization (`0039`):** after `0036`–`0038`, `Zink+NVK` is within `~1.5–3%` of `nvc0` batched (peak runs match/beat `nvc0`). Remaining `perf` overhead is mainly Gallium/Zink (`_mesa_flush_vertices_for_uniforms`, `zink_draw`, `_mesa_uniform`, `st_upload_constants`, `zink_set_constant_buffer_lazy`); `write_from_template` (`1.23%`) and `write_ubo_desc` (`1.21%`) are `<1%` diminishing returns.
 - **Housekeeping:** `patches/experiments/` intentionally untracked. Remote repo copy still at `45c91dd` (dirty with copied files).
 
-### 5. Blender 5.3 on NVK GF108 (in progress)
-- **Resolved:**
+### 5. Strategy: General Driver Polish First (Blender 5.3 as Stress Test)
+- **Direction:** Prioritize general Fermi/NVK/NAK stability, features, and performance over reboot-looping full Blender GUI. Each Blender hang wedges the Fermi runlist (`nv50_runl_wait` timeout, crashing the desktop and costing ~70–90s/reboot), whereas small headless tests isolate the exact same primitives in seconds.
+- **Already resolved (general fixes surfaced by Blender 5.3):**
   - **`0046`** (`patches/0046-nouveau-nvk-fermi-lower-image-size.patch`): lowers Fermi `image_deref_size` and `image_deref_samples` from `fermi_su` metadata (`z_tiling` stores `array_len << 12` for non-3D; linear 3D populates `array_stride_256B`/`z_tiling`). Fixed `vk_backbuffer_blit_gamma22_compute` panic (`assert!(e.sm.sm() >= 30)` in `sm20.rs:1924` `OpTxq::encode` with `TexRef::Bindless`). Gate passed (`0` faults).
   - **`0047`** (`patches/0047-nouveau-nak-sm20-sph-does-load-or-store.patch`): sets `SPHV3_T1_DOES_LOAD_OR_STORE` (bit 26) for `(sm.is_fermi() || sm.is_kepler()) && slm_size > 0` in `nak/sph.rs`. Fixed `ILLEGAL_SPH_INSTR_COMBO` traps from `gpu_shader_text_fragment` (`SLM=68`) and `gpu_shader_2D_widget_base_vertex` (`SLM=32`). Gate passed (`0` faults).
   - Rebuilt stale `nvk_cmd_draw.c.o` that caused `DATA_ERROR [INVALID_BITFIELD]` on `0x10fc`/`0x1290` (`data 00000100` → `00000010`).
-- **Open:**
-  - Blender `5.3` launches on NVK GF108 with `0` panics / `0` `DATA_ERROR` / `0` `ILLEGAL_SPH_INSTR_COMBO`, but shows a **black screen** and later hit **`blender-5.3: job timeout, channel 10 killed!`** (wedging `nv50_runl_wait` and crashing the desktop GUI).
-  - **Next step after reboot:** run standalone `RGBA16F` `imageSize` + `imageLoad` + `imageStore` (`LINEAR` and `OPTIMAL`) compute test *before* Blender to verify `fermi_su` `suld.b.b64.2d` / `sust.p.rgba.2d` on GF108 silicon, then isolate whether the hang/black screen is in `vk_backbuffer_blit_gamma22_compute`, compute culling (`draw_*_compute`), or P-state reclocking (`nouveau-ctrl set 0f`).
-  - Note: Blender `5.3 --gpu-backend opengl` on *system* Mesa `26.2.8` `nvc0` also failed with `EGL_BAD_MATCH` and `PAGE_NOT_PRESENT` READ at `0x0` (`OOR_ADDR`, channel 7 killed) — patched `mesa-aliveos` `nvc0` not yet tested.
-  - Also consider updating `/usr/local/lib64/libvulkan_nouveau.so` from the older `Dec 15` build once Blender stabilizes.
+- **Ruled out via testing (2026-12-21):**
+  - **Wayland WSI (separate issue):** Blender 5.3 on **Wayland** was a black screen even under `llvmpipe`, while **X11/XWayland** (`WAYLAND_DISPLAY` unset) rendered cube/camera/UI (with minor viewport artifacts under `llvmpipe`).
+  - **SU blit (`OPTIMAL`):** Standalone GF108 `RGBA16F` `imageSize` + `imageLoad` + `imageStore` test **passed bit-exact** (`1.000, 0.500, 0.250, 1.000`, `0` faults) for `VK_IMAGE_TILING_OPTIMAL`.
+  - **DDR3 reclocking:** Silent `job timeout` still reproduced **locked at P-state `0f`** (`blender-5.3[1825]: job timeout, channel 11 killed!`, `VK_ERROR_DEVICE_LOST` at `nvkmd_nouveau_ctx.c:156`, `0` traps / `0` `DATA_ERROR` / `0` page faults / `0` reclocks). Also reproduced on X11 with `auto` clocks (`ch 10 killed`).
+  - **Deskflow autostart:** Fixed via `~/.config/autostart/deskflow.desktop` (verified running after reboot: `deskflow` + `deskflow-core client`).
+- **Priority Order:**
+  1. **Fix `LINEAR` storage image `90c0 mthd 270c` bug:** Standalone `VK_IMAGE_TILING_LINEAR` `RGBA16F` test failed (`imageLoad`/`dst` = `0`) with `gr: DATA_ERROR 00000004 [INVALID_VALUE] subc 1 class 90c0 mthd 270c data 00100040` (`su_h = h | (1u << 20)` in `nvk_image_view.c:239` / `nvk_buffer_view.c:105` — bit 20 is rejected by `NV90C0_SET_SU_LD_ST_TARGET_D`).
+  2. **Add isolated micro-repros to `scripts/tests/gf108_regress.c`** for unverified primitives used by Blender/real apps until the silent `job timeout` reproduces cleanly:
+     - `LINEAR` storage image load/store (once #1 is fixed)
+     - Global `atom.add.u32` / `atom.and.u32` in compute (`draw_command_generate_compute`, `draw_visibility_compute_compute`)
+     - Compute (`NV90C0`) local memory `ld.local` / `st.local` (`draw_resource_finalize_compute`)
+     - `vkCmdDrawIndirect` / `vkCmdDrawIndexedIndirect` + `NV90C0`↔`NV9097` sync barriers
+     - Geometry shader `out.emit` / `out.emit_then_cut` (`vk-meta-draw-rects-gs`)
+  3. **General GF108 polish:**
+     - Remaining `glmark2` perf gaps vs `nvc0` (`[effect2d] 5×5`, `[desktop] blur/shadow`, `[ideas]`, `[function] medium`, `[loop] uniform=true`).
+     - **32-bit NVK build** + `Proton 7.0` / `Proton-Sarek` if targeting 32-bit Vulkan 1.2 Windows games (e.g. Crash Time II) on GF108 instead of WineD3D `nvc0`.
+     - Update system `/usr/local/lib64/libvulkan_nouveau.so` from the older `Dec 15` build once `0046`–`0047` (+ `LINEAR` SU fix) settle.
+     - Investigate `nouveau-dkms` runlist recovery after silent channel kill (`nv50_runl_wait` timeout causing `atomic commit fence wait timed out` and crashing the desktop).
+  4. **Re-check Blender 5.3 as a smoke/stress test** only after step 2 passes (if it still hangs, run one `NVK_DEBUG=push_sync` capture to pinpoint the exact hanging submission).
+- **Other note:** Blender `5.3 --gpu-backend opengl` on *system* Mesa `26.2.8` `nvc0` also failed with `EGL_BAD_MATCH` and `PAGE_NOT_PRESENT` READ at `0x0` (`OOR_ADDR`, channel 7 killed) — patched `mesa-aliveos` `nvc0` not yet tested.
+- **Current host state:** `user@192.168.1.104` GPU runlist is wedged from the last `0f` Blender hang (`ch 11 killed`) and needs a reboot before the next GPU test.
