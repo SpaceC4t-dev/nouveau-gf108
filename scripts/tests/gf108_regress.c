@@ -1196,6 +1196,152 @@ static int test_compute_atomics_and_img3d(VkPhysicalDevice pd, VkDevice dev,
 }
 
 /* Test 9: Compute SLM (ld.local / st.local) + shared memory + barrier() */
+static int test_mixed_dispatch(VkPhysicalDevice pd, VkDevice dev,
+                                   VkQueue q, VkCommandBuffer cmd,
+                                   const char *shader_dir) {
+   printf("RUN  mixed_dispatch...\n"); fflush(stdout);
+   VkShaderModule cs = load_spv(dev, shader_dir, "mixed.comp.spv");
+   if (!cs) return 1;
+   VkBuffer in_b, out_b; VkDeviceMemory in_m, out_m; void *in_p, *out_p;
+   enum { bytes = 16 * 8 * sizeof(uint32_t), stride = 256, sets = 65 };
+   VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+   if (make_host_buf(pd, dev, (sets - 1) * stride, usage, &in_b, &in_m, &in_p)) return 1;
+   if (make_host_buf(pd, dev, (sets - 1) * stride, usage, &out_b, &out_m, &out_p)) return 1;
+   uint32_t *res = out_p;
+
+   VkDescriptorSetLayoutBinding b[2] = {
+      { 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL },
+      { 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL },
+   };
+   VkDescriptorSetLayoutCreateInfo dslci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = b };
+   VkDescriptorSetLayout dsl; CHECK(vkCreateDescriptorSetLayout(dev, &dslci, NULL, &dsl));
+   VkPushConstantRange range = { VK_SHADER_STAGE_COMPUTE_BIT, 0, 4 };
+   VkPipelineLayoutCreateInfo plci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .pushConstantRangeCount = 1, .pPushConstantRanges = &range, .setLayoutCount = 1, .pSetLayouts = &dsl };
+   VkPipelineLayout pl; CHECK(vkCreatePipelineLayout(dev, &plci, NULL, &pl));
+   VkComputePipelineCreateInfo cpci = { .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+      .stage = { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = cs, .pName = "main" },
+      .layout = pl };
+   VkPipeline pipes[2];
+   VkSpecializationMapEntry entry = { 0, 0, 4 };
+   for (uint32_t bias = 0; bias < 2; bias++) {
+      VkSpecializationInfo spec = { 1, &entry, sizeof(bias), &bias };
+      cpci.stage.pSpecializationInfo = &spec;
+      CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpci, NULL, &pipes[bias]));
+   }
+   VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * sets };
+   VkDescriptorPoolCreateInfo dpci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = sets, .poolSizeCount = 1, .pPoolSizes = &ps };
+   VkDescriptorPool pool; CHECK(vkCreateDescriptorPool(dev, &dpci, NULL, &pool));
+   VkDescriptorSetAllocateInfo dsai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = pool, .descriptorSetCount = 1, .pSetLayouts = &dsl };
+   VkDescriptorSet ds[sets];
+   for (unsigned i = 0; i < sets; i++) {
+      CHECK(vkAllocateDescriptorSets(dev, &dsai, &ds[i]));
+      VkDeviceSize offset = i ? (i - 1) * stride : 0;
+      VkDeviceSize size = i ? 64 : bytes;
+      VkDescriptorBufferInfo info[] = {{in_b, offset, size}, {out_b, offset, size}};
+      VkWriteDescriptorSet writes[2];
+      for (unsigned k = 0; k < 2; k++) {
+         writes[k] = (VkWriteDescriptorSet) {
+            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+            .dstSet = ds[i], .dstBinding = k, .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &info[k],
+         };
+      }
+      vkUpdateDescriptorSets(dev, 2, writes, 0, NULL);
+   }
+
+   int failed = 0;
+   const unsigned counts[] = {7, 8, 9, 16};
+   for (unsigned n = 0; n < sizeof(counts)/sizeof(counts[0]); n++) {
+      VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+      CHECK(vkResetCommandBuffer(cmd, 0));
+      CHECK(vkBeginCommandBuffer(cmd, &begin));
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &ds[0], 0, NULL);
+      vkCmdFillBuffer(cmd, out_b, 0, bytes, 0xff081c2d);
+      VkMemoryBarrier barrier = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+         .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+         .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT };
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           0, 1, &barrier, 0, NULL, 0, NULL);
+      barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+      for (uint32_t j = 0; j < counts[n]; j++) {
+         vkCmdFillBuffer(cmd, in_b, j * 4, 4, 36 + j);
+         vkCmdFillBuffer(cmd, out_b, j * 32 + 20, 4, 0);
+         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                              0, 1, &barrier, 0, NULL, 0, NULL);
+         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipes[j & 1]);
+         vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &j);
+         vkCmdDispatch(cmd, 1, 1, 1);
+      }
+      barrier.srcAccessMask |= VK_ACCESS_SHADER_WRITE_BIT;
+      barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                           0, 1, &barrier, 0, NULL, 0, NULL);
+      CHECK(vkEndCommandBuffer(cmd));
+      if (submit_wait(dev, q, cmd)) return 1;
+      for (unsigned j = 0; j < 16; j++) {
+         uint32_t expected[] = {36 + j + (j & 1), 1, 0, 0, j, 32, 0xff081c2d, 0xff081c2d};
+         for (unsigned k = 0; k < 8; k++) {
+            uint32_t want = j < counts[n] ? expected[k] : 0xff081c2d;
+            if (res[8*j+k] != want) {
+               fprintf(stderr, "FAIL count=%u CS[%u] word=%u got=%08x expected=%08x\n",
+                       counts[n], j, k, res[8*j+k], want);
+               failed = 1;
+            }
+         }
+      }
+   }
+   /* Hold the shader and slot constant. Only descriptor addresses change.
+    * Each set points at a distinct command and counter, like Blender's
+    * consecutive command generation launches. Never execute the commands. */
+   const uint32_t slot = 1;
+   for (unsigned pass = 0; pass < 2; pass++) {
+      memset(res, 0xa5, (sets - 1) * stride);
+      for (unsigned j = 0; j < sets - 1; j++) {
+         ((uint32_t *)in_p)[j * stride / 4 + slot] = 36 + j + pass * 100;
+         res[j * stride / 4 + 13] = 0;
+      }
+      VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+      CHECK(vkResetCommandBuffer(cmd, 0));
+      CHECK(vkBeginCommandBuffer(cmd, &begin));
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipes[0]);
+      vkCmdPushConstants(cmd, pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &slot);
+      for (unsigned j = 0; j < sets - 1; j++) {
+         unsigned index = pass ? sets - 1 - j : j + 1;
+         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1,
+                                 &ds[index], 0, NULL);
+         vkCmdDispatch(cmd, 1, 1, 1);
+      }
+      VkMemoryBarrier host = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+         .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT };
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                           0, 1, &host, 0, NULL, 0, NULL);
+      CHECK(vkEndCommandBuffer(cmd));
+      if (submit_wait(dev, q, cmd)) return 1;
+      for (unsigned j = 0; j < sets - 1; j++) {
+         const uint32_t want[] = {36 + j + pass * 100, 1, 0, 0, slot, 32};
+         uint32_t *record = res + j * stride / 4;
+         for (unsigned k = 0; k < stride / 4; k++) {
+            uint32_t expected = k >= 8 && k < 14 ? want[k - 8] : 0xa5a5a5a5;
+            if (record[k] != expected) {
+               fprintf(stderr, "FAIL pass=%u set=%u word=%u got=%08x expected=%08x\n",
+                       pass, j + 1, k, record[k], expected);
+               failed = 1;
+               break;
+            }
+         }
+      }
+   }
+   if (!failed) puts("PASS mixed_dispatch (7/8/9/16 + 64 sets forward/reverse)");
+   vkDestroyDescriptorPool(dev, pool, NULL);
+   for (unsigned j = 0; j < 2; j++) vkDestroyPipeline(dev, pipes[j], NULL);
+   vkDestroyPipelineLayout(dev, pl, NULL);
+   vkDestroyDescriptorSetLayout(dev, dsl, NULL);
+   vkDestroyShaderModule(dev, cs, NULL);
+   vkDestroyBuffer(dev, in_b, NULL); vkFreeMemory(dev, in_m, NULL);
+   vkDestroyBuffer(dev, out_b, NULL); vkFreeMemory(dev, out_m, NULL);
+   return failed;
+}
+
 static int test_compute_slm_shared(VkPhysicalDevice pd, VkDevice dev,
                                    VkQueue q, VkCommandBuffer cmd,
                                    const char *shader_dir) {
@@ -1643,6 +1789,8 @@ int main(int argc, char **argv) {
          rc |= test_storage_texel_buf(pd, dev, q, cmd, shader_dir);
       if (!only || strcmp(only, "atom") == 0)
          rc |= test_compute_atomics_and_img3d(pd, dev, q, cmd, shader_dir);
+      if (!only || strcmp(only, "mixed") == 0)
+         rc |= test_mixed_dispatch(pd, dev, q, cmd, shader_dir);
       if (!only || strcmp(only, "slm_cs") == 0)
          rc |= test_compute_slm_shared(pd, dev, q, cmd, shader_dir);
       if (!only || strcmp(only, "slm_gfx") == 0)

@@ -1,0 +1,13 @@
+--- a/src/nouveau/vulkan/nvk_cmd_draw.c
++++ b/src/nouveau/vulkan/nvk_cmd_draw.c
+@@ -1841,6 +1841,10 @@
+                         const VkRenderingEndInfoKHR *pRenderingEndInfo)
+ {
+    VK_FROM_HANDLE(nvk_cmd_buffer, cmd, commandBuffer);
++   if (nvk_cmd_buffer_3d_cls(cmd) < KEPLER_A) {
++      struct nv_push *p = nvk_cmd_buffer_push(cmd, 2);
++      P_IMMD(p, NV9097, FLUSH_PENDING_WRITES, 0);
++   }
+    struct nvk_rendering_state *render = &cmd->state.gfx.render;
+ 
+    struct nvk_zcull_plane* zcull_plane = nvk_get_zcull_plane(render);

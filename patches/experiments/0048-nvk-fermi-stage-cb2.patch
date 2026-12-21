@@ -1,0 +1,109 @@
+--- a/src/nouveau/vulkan/nvk_device.h
++++ b/src/nouveau/vulkan/nvk_device.h
+@@ -60,6 +60,7 @@
+    struct nvk_heap qmd_heap;
+    struct nvk_slm_area slm;
+    uint64_t fermi_cb0_addr;
++   struct nvkmd_mem *fermi_cs_cb2;
+    struct nvkmd_mem *vab_memory;
+ 
+    struct u_printf_ctx printf;
+--- a/src/nouveau/vulkan/nvk_device.c
++++ b/src/nouveau/vulkan/nvk_device.c
+@@ -21,6 +21,7 @@
+ #include "vulkan/wsi/wsi_common.h"
+ 
+ #include "cl9097.h"
++#include "cla0c0.h"
+ #include "clb097.h"
+ #include "clb197.h"
+ #include "clc397.h"
+@@ -276,6 +277,14 @@
+       memset(dev->zero_page->map, 0, 0x1000);
+       nvkmd_mem_sync_map_to_gpu(dev->zero_page, 0, 0x1000);
+       nvkmd_mem_unmap(dev->zero_page, 0);
++
++      if (pdev->info.cls_compute < KEPLER_COMPUTE_A) {
++         result = nvkmd_dev_alloc_mem(dev->nvkmd, &pdev->vk.base,
++                                      0x100, 0x100,
++                                      NVKMD_MEM_LOCAL, &dev->fermi_cs_cb2);
++         if (result != VK_SUCCESS)
++            goto fail_zero_page;
++      }
+ 
+       result = nvk_descriptor_table_init(dev, &dev->images,
+                                          sizeof(struct nil_descriptor),
+@@ -425,6 +434,8 @@
+ fail_images:
+    nvk_descriptor_table_finish(dev, &dev->images);
+ fail_zero_page:
++   if (dev->fermi_cs_cb2)
++      nvkmd_mem_unref(dev->fermi_cs_cb2);
+    nvkmd_mem_unref(dev->zero_page);
+ fail_upload:
+    nvk_upload_queue_finish(dev, &dev->upload);
+@@ -481,6 +492,8 @@
+       nvk_edb_bview_cache_finish(dev, &dev->edb_bview_cache);
+       nvk_descriptor_table_finish(dev, &dev->samplers);
+       nvk_descriptor_table_finish(dev, &dev->images);
++      if (dev->fermi_cs_cb2)
++         nvkmd_mem_unref(dev->fermi_cs_cb2);
+       nvkmd_mem_unref(dev->zero_page);
+       nvk_upload_queue_finish(dev, &dev->upload);
+       nvkmd_dev_destroy(dev->nvkmd);
+--- a/src/nouveau/vulkan/nvk_cmd_dispatch.c
++++ b/src/nouveau/vulkan/nvk_cmd_dispatch.c
+@@ -404,7 +404,7 @@
+    const bool shader_changed = (shader != cmd->state.cs.fermi_last_shader);
+ 
+    struct nv_push *p =
+-      nvk_cmd_buffer_push(cmd, 8 * shader->cbuf_map.cbuf_count + 64);
++      nvk_cmd_buffer_push(cmd, 8 * shader->cbuf_map.cbuf_count + 80);
+ 
+    if ((nvk_cmd_buffer_queue_flags(cmd) & VK_QUEUE_GRAPHICS_BIT) &&
+        !cmd->state.gfx.fermi_cb0_dirty)
+@@ -435,6 +435,44 @@
+          assert(ba.base_addr % min_cbuf_alignment == 0);
+          ba.size = align(ba.size, min_cbuf_alignment);
+          ba.size = MIN2(ba.size, NVK_MAX_CBUF_SIZE);
++
++         /* GF108 experiment: keep the 256-byte descriptor set in CB2
++          * at a stable address. The single compute queue serializes reuse.
++          * Keep CB0 direct so each launch sees its own root data.
++          */
++         if (c == 2 && cbuf->type == NVK_CBUF_TYPE_DESC_SET &&
++             ba.size == 0x100 && dev->fermi_cs_cb2) {
++            const uint64_t dst_addr = dev->fermi_cs_cb2->va->addr;
++            P_IMMD(p, NV90C0, WAIT_FOR_IDLE, 0);
++            P_IMMD(p, NV90C0, INVALIDATE_SHADER_CACHES, {
++               .data = DATA_TRUE,
++               .flush_data = FLUSH_DATA_TRUE,
++            });
++            P_MTHD(p, NV9039, OFFSET_OUT_UPPER);
++            P_NV9039_OFFSET_OUT_UPPER(p, dst_addr >> 32);
++            P_NV9039_OFFSET_OUT(p, dst_addr);
++            P_MTHD(p, NV9039, OFFSET_IN_UPPER);
++            P_NV9039_OFFSET_IN_UPPER(p, ba.base_addr >> 32);
++            P_NV9039_OFFSET_IN(p, ba.base_addr);
++            P_NV9039_PITCH_IN(p, 0x100);
++            P_NV9039_PITCH_OUT(p, 0x100);
++            P_NV9039_LINE_LENGTH_IN(p, 0x100);
++            P_NV9039_LINE_COUNT(p, ba.size / 0x100);
++            P_IMMD(p, NV9039, LAUNCH_DMA, {
++               .src_inline = SRC_INLINE_FALSE,
++               .src_memory_layout = SRC_MEMORY_LAYOUT_PITCH,
++               .dst_memory_layout = DST_MEMORY_LAYOUT_PITCH,
++               .completion_type = COMPLETION_TYPE_FLUSH_ONLY,
++               .interrupt_type = INTERRUPT_TYPE_NONE,
++               .semaphore_struct_size = SEMAPHORE_STRUCT_SIZE_ONE_WORD,
++            });
++            P_IMMD(p, NV90C0, INVALIDATE_SHADER_CACHES, {
++               .data = DATA_TRUE,
++               .flush_data = FLUSH_DATA_TRUE,
++               .constant = CONSTANT_TRUE,
++            });
++            ba.base_addr = dst_addr;
++         }
+ 
+          P_MTHD(p, NV90C0, SET_CONSTANT_BUFFER_SELECTOR_A);
+          P_NV90C0_SET_CONSTANT_BUFFER_SELECTOR_A(p, ba.size);

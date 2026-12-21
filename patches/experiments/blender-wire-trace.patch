@@ -1,0 +1,73 @@
+--- a/src/nouveau/vulkan/nvkmd/nvkmd.c
++++ b/src/nouveau/vulkan/nvkmd/nvkmd.c
+@@ -311,6 +311,70 @@
+                const struct nvkmd_ctx_exec *execs)
+ {
+    const bool sync = ctx->dev->pdev->debug_flags & NVK_DEBUG_PUSH_SYNC;
++   /* Diagnostic only. Omit every factory-cube indexed indirect draw.
++    * Stop after the first submit containing three of them. */
++   if (getenv("NVK_TRACE_WIRE")) {
++      uint32_t start = 0, draws = 0;
++      for (uint32_t i = 0; i < exec_count; i++) {
++         if (!execs[i].no_prefetch)
++            continue;
++         if (i <= start || !execs[i-1].incomplete ||
++             execs[i-1].size_B <= 12 || execs[i].size_B != 20)
++            _Exit(81);
++
++         if (i - 1 > start) {
++            VkResult r = ctx->ops->exec(ctx, log_obj, i - 1 - start, execs + start);
++            if (r != VK_SUCCESS)
++               return r;
++            r = ctx->ops->sync(ctx, log_obj);
++            if (r != VK_SUCCESS)
++               return r;
++         }
++
++         struct nvkmd_ctx_exec prefix = execs[i-1];
++         uint64_t off;
++         struct nvkmd_mem *buf = nvkmd_dev_lookup_mem_by_va(ctx->dev, prefix.addr, &off);
++         void *map;
++         if (!buf || off + prefix.size_B > buf->size_B ||
++             nvkmd_mem_map(buf, log_obj, NVKMD_MEM_MAP_RD, NULL, &map) != VK_SUCCESS)
++            _Exit(82);
++         prefix.size_B -= 12;
++         prefix.incomplete = false;
++         const uint32_t *h = (const uint32_t *)((char *)map + off + prefix.size_B);
++         if (h[0] != 0xa0070e1c || h[1] != 1 || h[2] != 0)
++            _Exit(83);
++         nvkmd_mem_unmap(buf, 0);
++         nvkmd_mem_unref(buf);
++
++         struct nvkmd_mem *dst = nvkmd_dev_lookup_mem_by_va(ctx->dev, execs[i].addr, &off);
++         if (!dst || off + 20 > dst->size_B ||
++             nvkmd_mem_map(dst, log_obj, NVKMD_MEM_MAP_RDWR, NULL, &map) != VK_SUCCESS)
++            _Exit(84);
++         uint32_t *w = (uint32_t *)((char *)map + off);
++         if (++draws == 3) {
++            for (unsigned k = 0; k < 5; k++)
++               w[k] = 0xa5cc0000 + k;
++            nvkmd_mem_sync_map_to_gpu(dst, off, 20);
++         }
++
++         VkResult r = ctx->ops->exec(ctx, log_obj, 1, &prefix);
++         if (r != VK_SUCCESS || ctx->ops->sync(ctx, log_obj) != VK_SUCCESS)
++            _Exit(85);
++         nvkmd_mem_sync_map_from_gpu(dst, off, 20);
++         fprintf(stderr, "OMITTED %u @%" PRIx64 " %08x %08x %08x %08x %08x\n",
++                 draws, execs[i].addr, w[0], w[1], w[2], w[3], w[4]);
++         bool valid = w[0] == 24 && w[1] <= 1 && !w[2] && !w[3] && !w[4];
++         nvkmd_mem_unmap(dst, 0);
++         nvkmd_mem_unref(dst);
++         if (draws == 3)
++            _Exit(valid ? 0 : 86);
++         start = i + 1;
++      }
++      if (start == exec_count)
++         return VK_SUCCESS;
++      execs += start;
++      exec_count -= start;
++   }
+ 
+    VkResult result = ctx->ops->exec(ctx, log_obj, exec_count, execs);
+    if (result == VK_SUCCESS && sync)

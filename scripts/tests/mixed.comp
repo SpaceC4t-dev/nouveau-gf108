@@ -1,0 +1,17 @@
+#version 450
+layout(local_size_x=32) in;
+layout(constant_id=0) const uint bias = 0;
+layout(set=0,binding=0,std430) readonly buffer Input { uint seed[]; };
+layout(set=0,binding=1,std430) buffer Output { uint words[]; };
+layout(push_constant) uniform Params { uint slot; };
+void main() {
+    uint base = slot * 8;
+    uint lane = atomicAdd(words[base + 5], 1u);
+    if (lane == 0) {
+        words[base] = seed[slot] + bias;
+        words[base + 1] = 1;
+        words[base + 2] = 0;
+        words[base + 3] = 0;
+        words[base + 4] = slot;
+    }
+}
