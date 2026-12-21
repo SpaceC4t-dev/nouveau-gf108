@@ -1,0 +1,9 @@
+#version 450
+layout(local_size_x = 16) in;
+layout(set = 0, binding = 0, rgba16f) uniform imageBuffer u_src;
+layout(set = 0, binding = 1, rgba16f) uniform imageBuffer u_dst;
+void main() {
+   int i = int(gl_GlobalInvocationID.x);
+   vec4 v = imageLoad(u_src, i);
+   imageStore(u_dst, i, v * 2.0 + vec4(0.125));
+}

@@ -1,6 +1,6 @@
 # GF108 TODO & Agent Handoff
 
-## Current Baseline (`main` @ `c12b307`)
+## Current Baseline (`main` @ `f5d655e` + expanded `gf108_regress`)
 - **Hardware:** NVIDIA Fermi **GF108** (`GeForce GT 730`, `10de:0f02`) on remote host `ssh gf108` (`user@192.168.1.104`, passwordless key auth via `~/.ssh/config`).
 - **DRM nodes:** `/dev/dri/renderD129` = GF108 (`10de:0f02`, `nouveau`); `/dev/dri/renderD128` = Intel Haswell (`8086:0412`, `i915`).
 - **Remote paths:**
@@ -146,18 +146,21 @@ GF108-specific, so it belongs upstream, not in `patches/`.
   - **DDR3 reclocking:** Silent `job timeout` still reproduced **locked at P-state `0f`** (`blender-5.3[1825]: job timeout, channel 11 killed!`, `VK_ERROR_DEVICE_LOST` at `nvkmd_nouveau_ctx.c:156`, `0` traps / `0` `DATA_ERROR` / `0` page faults / `0` reclocks). Also reproduced on X11 with `auto` clocks (`ch 10 killed`).
   - **Deskflow autostart:** Fixed via `~/.config/autostart/deskflow.desktop` (verified running after reboot: `deskflow` + `deskflow-core client`).
 - **Priority Order:**
-  1. **Fix `LINEAR` storage image `90c0 mthd 270c` bug:** Standalone `VK_IMAGE_TILING_LINEAR` `RGBA16F` test failed (`imageLoad`/`dst` = `0`) with `gr: DATA_ERROR 00000004 [INVALID_VALUE] subc 1 class 90c0 mthd 270c data 00100040` (`su_h = h | (1u << 20)` in `nvk_image_view.c:239` / `nvk_buffer_view.c:105` — bit 20 is rejected by `NV90C0_SET_SU_LD_ST_TARGET_D`).
-  2. **Add isolated micro-repros to `scripts/tests/gf108_regress.c`** for unverified primitives used by Blender/real apps until the silent `job timeout` reproduces cleanly:
-     - `LINEAR` storage image load/store (once #1 is fixed)
-     - Global `atom.add.u32` / `atom.and.u32` in compute (`draw_command_generate_compute`, `draw_visibility_compute_compute`)
-     - Compute (`NV90C0`) local memory `ld.local` / `st.local` (`draw_resource_finalize_compute`)
-     - `vkCmdDrawIndirect` / `vkCmdDrawIndexedIndirect` + `NV90C0`↔`NV9097` sync barriers
-     - Geometry shader `out.emit` / `out.emit_then_cut` (`vk-meta-draw-rects-gs`)
+  1. ~~**Fix `LINEAR` storage image `90c0 mthd 270c` bug**~~ **Resolved / not a driver bug:** `nvk_image.c:97` already withholds `VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT` for `VK_IMAGE_TILING_LINEAR` on Fermi (`RGBA16F` `linear=0xd401`, `STORAGE_IMAGE=0x2` unset). Meanwhile, `STORAGE_TEXEL_BUFFER` (`nvk_buffer_view.c:105`, `height = 1u | (1u << 20)` = `0x00100001`) **is** advertised (`buffer=0x58`, `STORAGE_TBUF=0x10`) and **passes bit-exact with 0 `dmesg` faults** — Fermi hardware accepts `LAYOUT_IN_MEMORY_PITCH` (`bit 20`) with `HEIGHT == 1`, only rejecting `HEIGHT > 1` (`00100040`).
+  2. ~~**Add isolated micro-repros to `scripts/tests/gf108_regress.c`**~~ **Done (all PASS, `0` new `dmesg` faults via `gf108-try.sh --no-bench`):**
+     - `storage_texel_buf` (`RGBA16F` `imageBuffer` `imageLoad`/`imageStore`, 64 texels)
+     - `compute_atomics_and_img3d` (SSBO `atom.{add,and,or,min,max,cmpexch}` + `R32_UINT` `imageAtomicAdd` + `imageSize(2D/3D)` + 3D `imageStore`; `NAK_DEBUG=print` verified all atom ops emitted)
+     - `compute_slm_shared` (`NV90C0` `ld.local`/`st.local` verified via `NAK_DEBUG=print` + `shared` + `barrier()`)
+     - `gfx_slm` (`VS+FS` `SLM size: 64`, `ld.local`/`st.local` verified via `NAK_DEBUG=print`)
+     - `draw_indirect` (CS → barrier → `vkCmdDrawIndirect` + `vkCmdDrawIndexedIndirect`, `drawCount=2`, non-zero `firstInstance`)
+     - `geometry_shader` (point → 2 cut triangles via `EmitVertex()`/`EndPrimitive()`, cut gap verified)
+     - Also added `*.geom` compilation to `scripts/gf108-try.sh` and `--only <test>` selector + 5s fence timeout to `gf108_regress.c`.
+     - **Source audit note:** `nvk_cmd_buffer.c:643,648` emits `NVA097`/`NVA0C0_INVALIDATE_SHADER_CACHES` (`0x021c`) with `.flush_data = FLUSH_DATA_TRUE` (bit 2, `0x04`), which is not defined in `cl9097.h`/`cl90c0.h` (causes no `DATA_ERROR` in tests, worth double-checking on Fermi).
   3. **General GF108 polish:**
-     - Remaining `glmark2` perf gaps vs `nvc0` (`[effect2d] 5×5`, `[desktop] blur/shadow`, `[ideas]`, `[function] medium`, `[loop] uniform=true`).
+     - Remaining `glmark2` perf gaps vs `nvc0` (`[effect2d] 5×5`, `[desktop] blur/shadow`, `[ideas]` — note `1741` → `1580` drop after `0045`, `[function] medium`, `[loop] uniform=true`).
      - **32-bit NVK build** + `Proton 7.0` / `Proton-Sarek` if targeting 32-bit Vulkan 1.2 Windows games (e.g. Crash Time II) on GF108 instead of WineD3D `nvc0`.
-     - Update system `/usr/local/lib64/libvulkan_nouveau.so` from the older `Dec 15` build once `0046`–`0047` (+ `LINEAR` SU fix) settle.
+     - Update system `/usr/local/lib64/libvulkan_nouveau.so` from the older `Dec 15` build once `0046`–`0047` settle.
      - Investigate `nouveau-dkms` runlist recovery after silent channel kill (`nv50_runl_wait` timeout causing `atomic commit fence wait timed out` and crashing the desktop).
-  4. **Re-check Blender 5.3 as a smoke/stress test** only after step 2 passes (if it still hangs, run one `NVK_DEBUG=push_sync` capture to pinpoint the exact hanging submission).
+  4. **Re-check Blender 5.3 as a smoke/stress test** (on X11/XWayland, since Wayland was black even on `llvmpipe`): since all isolated primitives above passed, run one `NVK_DEBUG=push_sync` capture to pinpoint the exact submission triggering the silent `job timeout`.
 - **Other note:** Blender `5.3 --gpu-backend opengl` on *system* Mesa `26.2.8` `nvc0` also failed with `EGL_BAD_MATCH` and `PAGE_NOT_PRESENT` READ at `0x0` (`OOR_ADDR`, channel 7 killed) — patched `mesa-aliveos` `nvc0` not yet tested.
-- **Current host state:** `user@192.168.1.104` GPU runlist is wedged from the last `0f` Blender hang (`ch 11 killed`) and needs a reboot before the next GPU test.
+- **Current host state:** `user@192.168.1.104` was rebooted and is healthy (`vk_smoke`, `bench_compute_dispatch`, and all 10 `gf108_regress` tests pass with `0` new `dmesg` faults).

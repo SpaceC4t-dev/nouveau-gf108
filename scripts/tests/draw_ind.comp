@@ -1,0 +1,16 @@
+#version 450
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0, std430) buffer CmdBuf {
+   uint draw_cmds[8];    /* 2x VkDrawIndirectCommand (4 uints each) */
+   uint idx_cmds[10];    /* 2x VkDrawIndexedIndirectCommand (5 uints each) */
+} c;
+void main() {
+   /* Non-indexed quad 0 (left half): 6 verts, 1 inst, firstVert=0, firstInst=1 */
+   c.draw_cmds[0] = 6u; c.draw_cmds[1] = 1u; c.draw_cmds[2] = 0u; c.draw_cmds[3] = 1u;
+   /* Non-indexed quad 1 (right half): 6 verts, 1 inst, firstVert=6, firstInst=2 */
+   c.draw_cmds[4] = 6u; c.draw_cmds[5] = 1u; c.draw_cmds[6] = 6u; c.draw_cmds[7] = 2u;
+   /* Indexed quad 0 (bottom-left): 6 indices, 1 inst, firstIdx=0, vertexOffset=0, firstInst=3 */
+   c.idx_cmds[0] = 6u; c.idx_cmds[1] = 1u; c.idx_cmds[2] = 0u; c.idx_cmds[3] = 0u; c.idx_cmds[4] = 3u;
+   /* Indexed quad 1 (bottom-right): 6 indices, 1 inst, firstIdx=6, vertexOffset=4, firstInst=4 */
+   c.idx_cmds[5] = 6u; c.idx_cmds[6] = 1u; c.idx_cmds[7] = 6u; c.idx_cmds[8] = 4u; c.idx_cmds[9] = 4u;
+}

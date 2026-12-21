@@ -109,7 +109,7 @@ echo "$COMPUTE" | grep -q 'PASS' || { echo "ERROR: bench_compute_dispatch did no
 if [ -f "$ROOT_DIR/scripts/tests/gf108_regress.c" ]; then
   echo "== gf108_regress =="
   scp_cmd "$ROOT_DIR/scripts/tests" "${TMP}_tests"
-  ssh_cmd "set -e; cd ${TMP}_tests; for s in *.comp *.vert *.frag; do [ -f \"\$s\" ] && glslangValidator -V \"\$s\" -o \"\$s.spv\" >/dev/null; done; gcc -O2 -Wall gf108_regress.c -o gf108_regress -lvulkan; $VK_ENV ./gf108_regress --shaders ."
+  ssh_cmd "set -e; cd ${TMP}_tests; for s in *.comp *.vert *.frag *.geom; do [ -f \"\$s\" ] && glslangValidator -V \"\$s\" -o \"\$s.spv\" >/dev/null; done; gcc -O2 -Wall gf108_regress.c -o gf108_regress -lvulkan; $VK_ENV ./gf108_regress --shaders ."
 fi
 
 if [ "$NO_BENCH" -eq 0 ]; then

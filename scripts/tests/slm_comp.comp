@@ -1,0 +1,23 @@
+#version 450
+layout(local_size_x = 32) in;
+layout(set = 0, binding = 0, std430) buffer Data {
+   uint in_idx[];
+};
+layout(set = 0, binding = 1, std430) buffer Out {
+   uint out_val[];
+};
+shared uint sh[32];
+void main() {
+   uint lid = gl_LocalInvocationID.x;
+   uint arr[16];
+   for (uint i = 0u; i < 16u; i++) {
+      arr[i] = (lid * 17u + i * 3u) ^ 0x55u;
+   }
+   uint idx0 = in_idx[lid] & 15u;
+   uint idx1 = (idx0 + 7u) & 15u;
+   arr[idx0] = arr[idx0] + lid + 11u;
+   uint local_res = arr[idx0] ^ arr[idx1];
+   sh[lid] = local_res;
+   barrier();
+   out_val[lid] = local_res + sh[lid ^ 1u];
+}

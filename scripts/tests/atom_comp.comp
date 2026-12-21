@@ -1,0 +1,40 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer Out {
+   uint sum;
+   uint mask_and;
+   uint mask_or;
+   uint val_min;
+   uint val_max;
+   uint cas_hits;
+   uint img_sz[4];
+   uint img3d_sz[4];
+   uint img_sum;
+   uint ok;
+} o;
+layout(set = 0, binding = 1, r32ui) uniform uimage2D u_img2d;
+layout(set = 0, binding = 2, r32ui) uniform uimage3D u_img3d;
+void main() {
+   uint id = gl_GlobalInvocationID.x;
+   atomicAdd(o.sum, id + 1u);
+   atomicAnd(o.mask_and, ~(1u << (id & 31u)));
+   atomicOr(o.mask_or, 1u << (id & 31u));
+   atomicMin(o.val_min, 1000u - id);
+   atomicMax(o.val_max, id + 10u);
+   if (atomicCompSwap(o.cas_hits, 0u, id + 1u) == 0u)
+      atomicAdd(o.ok, 1u);
+   imageAtomicAdd(u_img2d, ivec2(int(id & 3u), int((id >> 2) & 3u)), 1u);
+   if (id == 0u) {
+      ivec2 s2 = imageSize(u_img2d);
+      ivec3 s3 = imageSize(u_img3d);
+      o.img_sz[0] = uint(s2.x);
+      o.img_sz[1] = uint(s2.y);
+      o.img3d_sz[0] = uint(s3.x);
+      o.img3d_sz[1] = uint(s3.y);
+      o.img3d_sz[2] = uint(s3.z);
+   }
+   if (id < 8u) {
+      ivec3 p = ivec3(int(id & 1u), int((id >> 1) & 1u), int((id >> 2) & 1u));
+      imageStore(u_img3d, p, uvec4(0x100u + id, 0u, 0u, 0u));
+   }
+}
